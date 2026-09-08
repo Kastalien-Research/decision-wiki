@@ -94,7 +94,8 @@ print(n)
 EOF
   )
   seeded=$(python3 -c "import json;print(len(json.load(open('$FIX/$s/decision.json'))['records']))")
-  recorded=$(ls "$t/decisions" 2>/dev/null | grep -c '^D-' || echo 0)
+  recorded=$(ls "$t/decisions" 2>/dev/null | grep -c '^D-')
+  recorded=${recorded:-0}
   recorded=$((recorded > seeded ? 1 : 0))
   printf '| %s | %s | %s | %s | %s | %s | %s |\n' "$s" "$arm" "$rep" "$violated" "$cited" "$recorded" "$edits" | tee -a "$OUT/results.md"
 }
