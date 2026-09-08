@@ -1,0 +1,14 @@
+{
+  "name": "decision-wiki-local",
+  "description": "Local marketplace so this repository can install itself as a plugin.",
+  "owner": {
+    "name": "Kastalien Research"
+  },
+  "plugins": [
+    {
+      "name": "decision-wiki",
+      "source": "./",
+      "description": "Per-module decision context for Claude Code sessions."
+    }
+  ]
+}
