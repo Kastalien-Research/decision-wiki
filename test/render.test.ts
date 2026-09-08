@@ -106,26 +106,44 @@ describe('render', () => {
     assert.match(index, /Global decisions: 1\. Decisions mapped to no configured module: 0\. Total records: 6\./);
   });
 
-  it('injection uses the whole page when small and blocks plus pointer when large', () => {
+  it('injection leads with the preamble, never sends frontmatter, and drops only global when large', () => {
     const ledger = loadLedger(t.repo);
     const whole = renderInjection(t.repo, ledger, ['core'], NOW);
-    assert.match(whole, /^# Decision context for module "core" \(docs\/wiki\/core\.md\)/);
-    assert.match(whole, /Core exists because \[D-0003\]/);
+    assert.match(whole, /^# Decision context for module "core" \(docs\/wiki\/core\.md\)\n\nCore exists because \[D-0003\]/);
+    assert.doesNotMatch(whole, /generated_hashes|generated_at|^---$/m);
+    assert.match(whole, /## Decisions[\s\S]*## Edges[\s\S]*## Global/);
+    assert.doesNotMatch(whole, /BEGIN GENERATED/);
     assert.match(whole, /Retry the edit now; it will be allowed\.$/);
 
-    const small = makeRepo(undefined, { budgets: { injectionBytes: 1200, pageWholesaleBytes: 300 } });
+    const seedBig = (r: ReturnType<typeof makeRepo>) => {
+      addRecord(r, { id: 'D-0001', modules: ['core'], statement: 'x'.repeat(400), rationale: 'y'.repeat(400) });
+      addRecord(r, { id: 'D-0002', modules: ['cli'], statement: 'short' });
+      addRecord(r, { id: 'D-0003', modules: ['*'], statement: 'global one' });
+      generate(r.repo, NOW);
+    };
+    // Over the wholesale budget but under the injection cap: preamble and decisions stay, global becomes a pointer.
+    const small = makeRepo(undefined, { budgets: { injectionBytes: 8192, pageWholesaleBytes: 300 } });
     try {
-      addRecord(small, { id: 'D-0001', modules: ['core'], statement: 'x'.repeat(400), rationale: 'y'.repeat(400) });
-      addRecord(small, { id: 'D-0002', modules: ['cli'], statement: 'short' });
-      generate(small.repo, NOW);
+      seedBig(small);
       const inj = renderInjection(small.repo, loadLedger(small.repo), ['core', 'cli'], NOW);
-      assert.match(inj, /Curated preamble omitted for size; read docs\/wiki\/core\.md/);
-      assert.match(inj, /\[truncated to 1200 bytes; read docs\/wiki\/core\.md, docs\/wiki\/cli\.md/);
-      assert.match(inj, /Retry the edit now; it will be allowed\.$/);
-      assert.ok(Buffer.byteLength(inj) <= 1200, `injection is ${Buffer.byteLength(inj)} bytes`);
+      assert.match(inj, /^# Decision context for module "core" \(docs\/wiki\/core\.md\)\n\n(?!---)/);
+      assert.match(inj, /Global decisions omitted for size; read docs\/wiki\/core\.md/);
+      assert.doesNotMatch(inj, /global one/);
+      assert.match(inj, /x{400}/);
       assert.ok(statSync(join(small.root, 'docs', 'wiki', 'core.md')).size > 300);
     } finally {
       small.cleanup();
+    }
+    // Over the injection cap: byte-truncated with a marker, still ending with the retry line.
+    const tiny = makeRepo(undefined, { budgets: { injectionBytes: 1200, pageWholesaleBytes: 300 } });
+    try {
+      seedBig(tiny);
+      const inj = renderInjection(tiny.repo, loadLedger(tiny.repo), ['core', 'cli'], NOW);
+      assert.match(inj, /\[truncated to 1200 bytes; read docs\/wiki\/core\.md, docs\/wiki\/cli\.md/);
+      assert.match(inj, /Retry the edit now; it will be allowed\.$/);
+      assert.ok(Buffer.byteLength(inj) <= 1200, `injection is ${Buffer.byteLength(inj)} bytes`);
+    } finally {
+      tiny.cleanup();
     }
   });
 });

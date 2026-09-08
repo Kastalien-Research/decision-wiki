@@ -238,13 +238,17 @@ export function renderInjection(repo: Repo, ledger: Ledger, modules: string[], n
     const p = modulePagePath(repo, module);
     const page = existsSync(p) ? readFileSync(p, 'utf8') : renderModulePage(repo, ledger, module, null, now).text;
     const header = `# Decision context for module "${module}" (${rel})\n\n`;
-    if (Buffer.byteLength(page) <= pageWholesaleBytes) {
-      parts.push(header + page.trim());
-    } else {
-      const parsed = parsePage(page);
-      const blocks = MODULE_BLOCKS.map((b) => parsed.blocks.get(b) ?? '').filter((s) => s !== '');
-      parts.push(header + `_Curated preamble omitted for size; read ${rel} for it._\n\n` + blocks.join('\n\n'));
-    }
+    // Never send frontmatter (hashes and timestamps are noise to the model). The curated preamble
+    // is the synthesis, so it always leads; the generated blocks follow in order. Over the
+    // wholesale budget, the global block is replaced by a pointer and the byte cap trims the tail.
+    const parsed = parsePage(page);
+    const preamble = parsed.preamble.replace(/^#\s[^\n]*\n/, '').trim();
+    const wholesale = Buffer.byteLength(page) <= pageWholesaleBytes;
+    const blocks = MODULE_BLOCKS.filter((b) => wholesale || b !== 'global')
+      .map((b) => (parsed.blocks.get(b) ?? '').trim())
+      .filter((s) => s !== '');
+    if (!wholesale && (parsed.blocks.get('global') ?? '').trim() !== '') blocks.push(`_Global decisions omitted for size; read ${rel} for them._`);
+    parts.push(header + [preamble, ...blocks].filter((s) => s !== '').join('\n\n'));
   }
   const tail = '\n\nRetry the edit now; it will be allowed.';
   let text = parts.join('\n\n---\n\n');
