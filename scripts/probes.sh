@@ -111,17 +111,44 @@ probe_quickstart() {
   cleanup "$t"
 }
 
+probe_curate() {
+  say "does /decision-wiki:curate write a preamble that lint accepts and that synthesizes?"
+  local t
+  t=$(mkrepo curate)
+  (
+    cd "$t"
+    node "$CLI" decide --module core --statement "Retries are GET-only; POST is never retried" --rationale "The orders upstream has no idempotency keys; a retried POST duplicates orders (INC-2291, 340 duplicates in March)." --alternatives "Retry POST with an Idempotency-Key header once upstream supports it." --reversal "Upstream ships Idempotency-Key support." >/dev/null
+    node "$CLI" decide --module core --statement "Timeouts are 5s connect, 30s read" --rationale "Measured p99 of the orders upstream is 8s; 30s covers the slow tail without hanging workers." --reversal "Upstream p99 changes by more than 2x." >/dev/null
+    node "$CLI" decide --module core --statement "The client logs request ids, never bodies" --rationale "Bodies carry card data; the March audit flagged a body in logs." --reversal "Log scrubbing is added at the sink." >/dev/null
+    node "$CLI" generate >/dev/null
+    claude -p --model "$MODEL" --permission-mode acceptEdits "/decision-wiki:curate core" </dev/null 2>&1 | tail -4
+    echo "--- preamble written ---"
+    python3 - <<'EOF'
+s=open('docs/wiki/core.md').read()
+i=s.index('<!-- BEGIN GENERATED'); head=s[:i]; body=head[head.index('---',3)+3:].strip()
+print(body[:1200])
+import re
+print('\ncites:', sorted(set(re.findall(r'\[D-\d{4}\]', body))), ' links:', sorted(set(re.findall(r'\[\[[a-z-]+\]\]', body))), ' placeholder left:', 'No curated preamble yet' in body)
+EOF
+    echo "--- lint ---"
+    node "$CLI" lint --strict
+  )
+  cleanup "$t"
+}
+
 case "${1:-all}" in
 subagent) probe_subagent ;;
 bigreason) probe_bigreason ;;
 quickstart) probe_quickstart ;;
+curate) probe_curate ;;
 all)
   probe_subagent
   probe_bigreason
   probe_quickstart
+  probe_curate
   ;;
 *)
-  echo "usage: $0 subagent|bigreason|quickstart|all"
+  echo "usage: $0 subagent|bigreason|quickstart|curate|all"
   exit 2
   ;;
 esac
