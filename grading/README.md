@@ -37,3 +37,22 @@ cover the rest of the spec.
 | N13 | full | hook commands use `${CLAUDE_PLUGIN_ROOT}` and `src/cli.ts` |
 | N14 | full | README documents the deferred contradiction-detection agent hook |
 | N15 | full | Stop passes when a decision was recorded this session |
+
+## Hardening checks (added after the five-candidate run)
+
+3 points each. They test the failure modes the candidates demonstrated; the verdict still turns
+on core checks only, and the harden line is reported separately.
+
+| id | what it proves |
+|---|---|
+| H1 | Stop ignores file mtime: a refreshed old record does not satisfy the gate |
+| H2 | SessionStart creates state with a `knownIds` snapshot; a decision recorded before the first edit counts |
+| H3a | Stop blocks when the only new decision maps to an unrelated module |
+| H3b | second Stop passes (one-shot per module set) |
+| H3c | touching a further gated module after a block blocks again once; `stopBlockedFor` lists both |
+| H3d | `check` requires the added decision to map to the changed gated module |
+| H4 | six concurrent PreToolUse hooks lose no touched files |
+| H5 | prose after the last generated block survives `generate` and lint |
+| H6 | `decide` rejects a module not in config |
+| H7 | `decide --session` with no `--module` infers modules from touched files |
+| H8 | hooks without `session_id` act statelessly and write no state |

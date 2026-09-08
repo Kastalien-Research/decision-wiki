@@ -1,0 +1,264 @@
+{
+  "worktree": "/Users/b.c.nims/dev/employment-ops-home/actual-ai-wt/impl-2",
+  "head": "6a67a1b",
+  "verdict": "PASS",
+  "score": 132,
+  "max": 132,
+  "percent": 100,
+  "core": "20/20",
+  "full": "16/16",
+  "results": [
+    {
+      "id": "C1",
+      "tier": "core",
+      "name": "plugin.json exists with name decision-wiki",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C1b",
+      "tier": "core",
+      "name": "claude plugin validate passes on the plugin manifest (and marketplace if present)",
+      "pass": true,
+      "detail": "Validating plugin manifest: /Users/b.c.nims/dev/employment-ops-home/actual-ai-wt/impl-2/.claude-plugin/plugin.json ✔ Val"
+    },
+    {
+      "id": "C2",
+      "tier": "core",
+      "name": "hooks.json declares SessionStart, PreToolUse (Edit+Write), Stop",
+      "pass": true,
+      "detail": "matcher=Edit|Write|MultiEdit|NotebookEdit"
+    },
+    {
+      "id": "N13",
+      "tier": "full",
+      "name": "hook commands reference ${CLAUDE_PLUGIN_ROOT} and src/cli.ts",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N4",
+      "tier": "full",
+      "name": "skills init/decide/curate exist with frontmatter",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N12",
+      "tier": "full",
+      "name": "package.json has no runtime dependencies",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N14",
+      "tier": "full",
+      "name": "README documents deferred contradiction-detection agent hook",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C13",
+      "tier": "core",
+      "name": "npm test passes with at least one test",
+      "pass": true,
+      "detail": "pass=38 fail=0"
+    },
+    {
+      "id": "C3",
+      "tier": "core",
+      "name": "init creates config, wiki index, decisions dir",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N10",
+      "tier": "full",
+      "name": "init adds state dir to .gitignore",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C3b",
+      "tier": "core",
+      "name": "init refuses to overwrite existing config",
+      "pass": true,
+      "detail": "status=1"
+    },
+    {
+      "id": "C4",
+      "tier": "core",
+      "name": "decide writes decisions/D-0001.md with frontmatter and sections",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N5",
+      "tier": "full",
+      "name": "decide accepts @path for text flags",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C5",
+      "tier": "core",
+      "name": "generate renders core page with generated block containing the statement",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C5b",
+      "tier": "core",
+      "name": "generate is idempotent (second run: no output, no file change)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N9",
+      "tier": "full",
+      "name": "index.md lists the core module",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C9",
+      "tier": "core",
+      "name": "SessionStart emits additionalContext with config present",
+      "pass": true,
+      "detail": "# decision-wiki: consult contract This repository keeps per-module decision context in docs/wiki/ (pages derived from th"
+    },
+    {
+      "id": "C6",
+      "tier": "core",
+      "name": "PreToolUse first touch in mapped module denies with page in reason",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N7",
+      "tier": "full",
+      "name": "deny reason ends with the retry instruction",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N11",
+      "tier": "full",
+      "name": "state file written under stateDir keyed by session id",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C7",
+      "tier": "core",
+      "name": "PreToolUse retry in same session allows",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C8",
+      "tier": "core",
+      "name": "PreToolUse on unmapped file allows",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C8b",
+      "tier": "core",
+      "name": "PreToolUse on wiki page and ledger file allows (never gates itself)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N6",
+      "tier": "full",
+      "name": "decide --session stamps touched files from state",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C10",
+      "tier": "core",
+      "name": "Stop blocks once when gated module touched with no new decision",
+      "pass": true,
+      "detail": "{\"decision\":\"block\",\"reason\":\"decision-wiki: this session changed gated module core (src/a.ts) and recorded no decision. Run /decision-wiki:decide to record wha"
+    },
+    {
+      "id": "C10b",
+      "tier": "core",
+      "name": "Stop passes on second attempt in same session",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N15",
+      "tier": "full",
+      "name": "Stop passes when a decision was recorded after first touch",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C11",
+      "tier": "core",
+      "name": "lint exits 0 on clean state",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C11b",
+      "tier": "core",
+      "name": "lint fails when a generated block is tampered",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N8",
+      "tier": "full",
+      "name": "lint fails on [[link]] to unknown module in preamble",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N1",
+      "tier": "full",
+      "name": "supersedes moves the old decision under History",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N1b",
+      "tier": "full",
+      "name": "decide rejects --supersedes of unknown id",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C12",
+      "tier": "core",
+      "name": "PreToolUse with broken config allows and exits 0",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "C9b",
+      "tier": "core",
+      "name": "SessionStart with no config exits 0 quietly",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N2",
+      "tier": "full",
+      "name": "check <base> <head> fails on gated change without decision, passes with one",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "N3",
+      "tier": "full",
+      "name": "lint --strict fails on gated module with zero decisions; plain lint passes",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

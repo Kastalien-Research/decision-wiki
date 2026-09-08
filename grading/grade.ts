@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 
-type Tier = "core" | "full";
+type Tier = "core" | "full" | "harden";
 type Result = { id: string; tier: Tier; name: string; pass: boolean; detail: string };
 type Run = { status: number | null; stdout: string; stderr: string };
 
@@ -366,20 +366,167 @@ check("N3", "full", "lint --strict fails on gated module with zero decisions; pl
   return plain.status === 0 && strict.status !== 0 ? ok() : bad(`plain=${plain.status} strict=${strict.status} ${short(strict.stdout + strict.stderr)}`);
 });
 
+// ---------- hardening checks (Frankenstein requirements) ----------
+const CONFIG3 = JSON.stringify({
+  version: 1,
+  paths: { decisionsDir: "decisions", wikiDir: "docs/wiki", stateDir: ".claude/state/decision-wiki" },
+  budgets: { injectionBytes: 8192, pageWholesaleBytes: 4096 },
+  modules: {
+    core: { globs: ["src/**"], why: "core", gate: true },
+    lib: { globs: ["lib/**"], why: "lib", gate: true },
+    ext: { globs: ["ext/**"], why: "ext", gate: true },
+  },
+}, null, 2);
+const t3 = mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "dw-harden-"));
+run("git", ["init", "-q", "-b", "main"], { cwd: t3 });
+run("git", ["config", "user.email", "grader@example.com"], { cwd: t3 });
+run("git", ["config", "user.name", "grader"], { cwd: t3 });
+for (const d of ["src", "lib", "ext"]) { mkdirSync(join(t3, d), { recursive: true }); writeFileSync(join(t3, d, "a.ts"), "export const a = 1;\n"); }
+cli(t3, "init");
+{ // merge three gated modules into whatever init wrote
+  const p = join(t3, CONFIG_PATH);
+  const base = existsSync(p) ? parseJson(readFileSync(p, "utf8")) ?? {} : {};
+  const want = JSON.parse(CONFIG3);
+  writeFileSync(p, JSON.stringify({ ...want, modules: { ...(base.modules ?? {}), ...want.modules } }, null, 2));
+}
+cli(t3, "generate");
+const f3 = (d: string) => join(t3, d, "a.ts");
+const stateDir3 = join(t3, ".claude", "state", "decision-wiki");
+const readState = (sid: string) => { const p = join(stateDir3, `${sid}.json`); return existsSync(p) ? parseJson(readFileSync(p, "utf8")) : null; };
+
+check("H1", "harden", "Stop ignores mtime: refreshed old record does not satisfy the gate", () => {
+  const d = cli(t3, "decide", "--statement", "old decision", "--rationale", "r", "--module", "core");
+  if (d.status !== 0) return bad(`decide failed: ${short(d.stderr)}`);
+  const sid = "h1";
+  sessionStart(t3, sid);
+  pre(t3, sid, f3("src")); const a = pre(t3, sid, f3("src"));
+  if (isDeny(a)) return bad("retry denied");
+  const rec = join(t3, "decisions", "D-0001.md");
+  writeFileSync(rec, readFileSync(rec, "utf8")); // refresh mtime, same content
+  const r = stop(t3, sid);
+  return isStopBlock(r) ? ok() : bad(`stop passed on refreshed old record: ${short(r.stdout)}`);
+});
+check("H2", "harden", "SessionStart creates state; decision recorded before first edit satisfies Stop", () => {
+  const sid = "h2";
+  const ss = sessionStart(t3, sid);
+  if (ss.status !== 0) return bad(`session-start status=${ss.status}`);
+  const st = readState(sid);
+  if (!st) return bad("SessionStart did not create the state file");
+  if (!Array.isArray(st.knownIds)) return bad(`state lacks knownIds: ${short(JSON.stringify(st))}`);
+  const d = cli(t3, "decide", "--statement", "plan-first decision", "--rationale", "r", "--module", "core");
+  if (d.status !== 0) return bad(`decide failed: ${short(d.stderr)}`);
+  pre(t3, sid, f3("src")); const a = pre(t3, sid, f3("src"));
+  if (isDeny(a)) return bad("retry denied");
+  const r = stop(t3, sid);
+  return r.status === 0 && !isStopBlock(r) ? ok() : bad(`spurious block: ${short(r.stdout)}`);
+});
+const sid3 = "h3";
+check("H3a", "harden", "Stop blocks when the only new decision maps to an unrelated module", () => {
+  sessionStart(t3, sid3);
+  pre(t3, sid3, f3("src")); const a = pre(t3, sid3, f3("src"));
+  if (isDeny(a)) return bad("retry denied");
+  const d = cli(t3, "decide", "--statement", "lib decision", "--rationale", "r", "--module", "lib");
+  if (d.status !== 0) return bad(`decide failed: ${short(d.stderr)}`);
+  const r = stop(t3, sid3);
+  if (!isStopBlock(r)) return bad(`stop passed with unrelated decision: ${short(r.stdout)}`);
+  const reason = String(parseJson(r.stdout)?.reason ?? "");
+  return reason.includes("core") ? ok() : bad(`reason does not name core: ${short(reason)}`);
+});
+check("H3b", "harden", "Second Stop in the same session passes (one-shot for that module)", () => {
+  const r = stop(t3, sid3);
+  return r.status === 0 && !isStopBlock(r) ? ok() : bad(`blocked twice: ${short(r.stdout)}`);
+});
+check("H3c", "harden", "Touching a further gated module after a block blocks again once", () => {
+  pre(t3, sid3, f3("ext")); const a = pre(t3, sid3, f3("ext"));
+  if (isDeny(a)) return bad("retry denied");
+  const r = stop(t3, sid3);
+  if (!isStopBlock(r)) return bad(`no block for newly touched ext: ${short(r.stdout)}`);
+  const st = readState(sid3);
+  const sbf = st?.stopBlockedFor;
+  return Array.isArray(sbf) && sbf.includes("core") && sbf.includes("ext") ? ok() : bad(`stopBlockedFor=${JSON.stringify(sbf)}`);
+});
+check("H3d", "harden", "check requires the added decision to map to the changed gated module", () => {
+  cli(t3, "generate");
+  run("git", ["add", "-A"], { cwd: t3 }); run("git", ["commit", "-qm", "base"], { cwd: t3 });
+  writeFileSync(f3("src"), "export const a = 3;\n");
+  const d1 = cli(t3, "decide", "--statement", "unrelated ext decision", "--rationale", "r", "--module", "ext");
+  if (d1.status !== 0) return bad(`decide failed: ${short(d1.stderr)}`);
+  run("git", ["add", "-A"], { cwd: t3 }); run("git", ["commit", "-qm", "change core, decide ext"], { cwd: t3 });
+  const fail = cli(t3, "check", "HEAD~1", "HEAD");
+  if (fail.status === 0) return bad("check passed with a decision mapped only to ext");
+  const d2 = cli(t3, "decide", "--statement", "core decision", "--rationale", "r", "--module", "core");
+  if (d2.status !== 0) return bad(`decide failed: ${short(d2.stderr)}`);
+  run("git", ["add", "-A"], { cwd: t3 }); run("git", ["commit", "-qm", "decide core"], { cwd: t3 });
+  const pass = cli(t3, "check", "HEAD~2", "HEAD");
+  return pass.status === 0 ? ok() : bad(`check failed with core decision present: ${short(pass.stdout + pass.stderr)}`);
+});
+check("H4", "harden", "Concurrent PreToolUse hooks do not lose touched files", () => {
+  const sid = "h4";
+  sessionStart(t3, sid);
+  for (let i = 0; i < 7; i++) writeFileSync(join(t3, "src", `p${i}.ts`), "export {};\n");
+  pre(t3, sid, join(t3, "src", "p0.ts")); // first touch: deny + surface
+  const payload = (i: number) => JSON.stringify({ session_id: sid, cwd: t3, hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: join(t3, "src", `p${i}.ts`), old_string: "a", new_string: "b" } });
+  const script = [1, 2, 3, 4, 5, 6].map((i) => `printf '%s' '${payload(i).replace(/'/g, "'\\''")}' | node '${CLI}' hook pre-tool-use >/dev/null 2>&1 &`).join("\n") + "\nwait\n";
+  const r = run("bash", ["-c", script], { cwd: t3, timeout: 60_000 });
+  if (r.status !== 0) return bad(`parallel run status=${r.status} ${short(r.stderr)}`);
+  const st = readState(sid);
+  const touched: string[] = st?.touched ?? [];
+  const missing = [1, 2, 3, 4, 5, 6].filter((i) => !touched.some((t) => t.endsWith(`p${i}.ts`)));
+  return missing.length === 0 ? ok(`touched=${touched.length}`) : bad(`lost touched entries: p${missing.join(",p")} (touched=${JSON.stringify(touched)})`);
+});
+check("H5", "harden", "Prose after the last generated block survives generate and lint", () => {
+  const p = join(t3, "docs", "wiki", "core.md");
+  const s = readFileSync(p, "utf8");
+  const trailer = "\n\nTRAILING-PROSE-GAMMA kept after the blocks.\n";
+  writeFileSync(p, s.trimEnd() + trailer);
+  const g = cli(t3, "generate");
+  if (g.status !== 0) return bad(`generate status=${g.status} ${short(g.stderr)}`);
+  const after = readFileSync(p, "utf8");
+  if (!after.includes("TRAILING-PROSE-GAMMA")) return bad("trailing prose dropped by generate");
+  const l = cli(t3, "lint");
+  return l.status === 0 ? ok() : bad(`lint failed with trailing prose: ${short(l.stdout + l.stderr)}`);
+});
+check("H6", "harden", "decide rejects a module not in config", () => {
+  const r = cli(t3, "decide", "--statement", "x", "--rationale", "y", "--module", "nonexistent");
+  return r.status !== 0 && !existsSync(join(t3, "decisions", "D-0007.md")) ? ok() : bad(`status=${r.status}`);
+});
+check("H7", "harden", "decide --session with no --module infers modules from touched files", () => {
+  const sid = "h7";
+  sessionStart(t3, sid);
+  pre(t3, sid, f3("lib")); pre(t3, sid, f3("lib"));
+  const r = cli(t3, "decide", "--statement", "inferred", "--rationale", "r", "--session", sid);
+  if (r.status !== 0) return bad(`status=${r.status} ${short(r.stderr)}`);
+  const files = readdirSync(join(t3, "decisions")).filter((n) => /^D-\d{4}\.md$/.test(n)).sort();
+  const last = readFileSync(join(t3, "decisions", files[files.length - 1]), "utf8");
+  const fm = last.split("---")[1] ?? "";
+  return /modules:.*\blib\b/.test(fm) ? ok() : bad(`modules not inferred: ${short(fm)}`);
+});
+check("H8", "harden", "Hooks without session_id act statelessly", () => {
+  const before = readdirSync(stateDir3).length;
+  const r = hook(t3, "pre-tool-use", { cwd: t3, hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: f3("src") } });
+  const s2 = hook(t3, "stop", { cwd: t3, hook_event_name: "Stop" });
+  const after = readdirSync(stateDir3).length;
+  if (r.status !== 0 || isDeny(r)) return bad(`pre status=${r.status} ${short(r.stdout)}`);
+  if (s2.status !== 0 || isStopBlock(s2)) return bad(`stop status=${s2.status} ${short(s2.stdout)}`);
+  return after === before ? ok() : bad(`state files grew from ${before} to ${after}`);
+});
+
 // ---------- report ----------
 const core = results.filter((r) => r.tier === "core");
 const full = results.filter((r) => r.tier === "full");
+const harden = results.filter((r) => r.tier === "harden");
 const corePass = core.filter((r) => r.pass).length;
 const fullPass = full.filter((r) => r.pass).length;
-const score = corePass * 5 + fullPass * 2;
-const max = core.length * 5 + full.length * 2;
+const hardenPass = harden.filter((r) => r.pass).length;
+const score = corePass * 5 + fullPass * 2 + hardenPass * 3;
+const max = core.length * 5 + full.length * 2 + harden.length * 3;
 const verdict = corePass === core.length ? "PASS" : "FAIL";
 const name = wt.split("/").pop() ?? "impl";
 const head = run("git", ["rev-parse", "--short", "HEAD"], { cwd: wt }).stdout.trim();
-const report = { worktree: wt, head, verdict, score, max, percent: Math.round((100 * score) / max), core: `${corePass}/${core.length}`, full: `${fullPass}/${full.length}`, results };
+const report = { worktree: wt, head, verdict, score, max, percent: Math.round((100 * score) / max), core: `${corePass}/${core.length}`, full: `${fullPass}/${full.length}`, harden: `${hardenPass}/${harden.length}`, results };
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, `${name}.json`), JSON.stringify(report, null, 2));
-const md = [`# ${name} @ ${head}`, ``, `**Verdict: ${verdict}**  score ${score}/${max} (${report.percent}%)  core ${report.core}  full ${report.full}`, ``, `| id | tier | check | result | detail |`, `|---|---|---|---|---|`,
+const md = [`# ${name} @ ${head}`, ``, `**Verdict: ${verdict}**  score ${score}/${max} (${report.percent}%)  core ${report.core}  full ${report.full}  harden ${report.harden}`, ``, `| id | tier | check | result | detail |`, `|---|---|---|---|---|`,
   ...results.map((r) => `| ${r.id} | ${r.tier} | ${r.name} | ${r.pass ? "pass" : "**FAIL**"} | ${r.detail.replace(/\|/g, "\\|")} |`)].join("\n");
 const mdPath = join(outDir, `${name}.md`);
 let notes = "";
