@@ -367,6 +367,14 @@ Three facts about how Claude Code delivers context, each established by a headle
 - An 8KB deny reason reaches the model intact (the model's verbatim copy matched 8081 of 8186
   characters and paraphrased only the tail). The `injectionBytes` default stands.
 
+### Injection content (added 2026-09-08)
+The deny reason is, in order: an **Imported by** line listing files in mapped modules whose
+relative imports resolve to the touched file (with `[[module]]` links), then each claimed
+module's page without frontmatter: curated preamble first, then the decisions, edges, and
+global blocks. Over `pageWholesaleBytes` the global block becomes a pointer; `injectionBytes`
+truncates the tail. The earlier rule dropped the preamble first, which discarded the synthesis
+and kept the hashes. Value experiment: docs/experiments/2026-09-08-value-ab.md.
+
 ### Known weakness kept
 The gate can be satisfied by a low-effort decision record. Nothing mechanical distinguishes a
 real rationale from a placeholder; that is the contradiction-detection agent hook's job (Future
