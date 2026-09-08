@@ -24,7 +24,7 @@ This repository is its own marketplace (`.claude-plugin/marketplace.json` lists 
 so installing takes two commands. From GitHub:
 
 ```bash
-claude plugin marketplace add <github-owner>/decision-wiki
+claude plugin marketplace add Kastalien-Research/decision-wiki
 claude plugin install decision-wiki@decision-wiki          # --scope user is the default
 ```
 
