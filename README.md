@@ -20,15 +20,25 @@ User level is the default: install once and every repository gets the hooks. The
 a repository with no `.claude/decision-wiki.json` (SessionStart emits nothing, PreToolUse
 allows), so a global install costs nothing until a repo opts in with `init`.
 
+This repository is its own marketplace (`.claude-plugin/marketplace.json` lists the plugin),
+so installing takes two commands. From GitHub:
+
+```bash
+claude plugin marketplace add <github-owner>/decision-wiki
+claude plugin install decision-wiki@decision-wiki          # --scope user is the default
+```
+
+From a local clone, give the path instead of the GitHub slug:
+
 ```bash
 claude plugin marketplace add /path/to/decision-wiki
-claude plugin install decision-wiki@decision-wiki-local          # --scope user is the default
+claude plugin install decision-wiki@decision-wiki
 ```
 
 Repository level is optional, for a team that wants the plugin pinned to one project:
 
 ```bash
-claude plugin install decision-wiki@decision-wiki-local --scope project
+claude plugin install decision-wiki@decision-wiki --scope project
 ```
 
 For development, load a checkout directly without installing:
@@ -37,8 +47,8 @@ For development, load a checkout directly without installing:
 claude --plugin-dir /path/to/decision-wiki
 ```
 
-A path marketplace copies the plugin into `~/.claude/plugins/cache/`, so after changing this
-repository run `claude plugin update decision-wiki` to refresh the installed copy.
+Installing copies the plugin into `~/.claude/plugins/cache/`, so after the repository changes
+run `claude plugin update decision-wiki` to refresh the installed copy.
 
 Then in the target repository run `/decision-wiki:init` (or `decision-wiki init`).
 

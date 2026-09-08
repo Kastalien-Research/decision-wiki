@@ -1,6 +1,6 @@
 {
-  "name": "decision-wiki-local",
-  "description": "Local marketplace so this repository can install itself as a plugin.",
+  "name": "decision-wiki",
+  "description": "Marketplace for the decision-wiki Claude Code plugin; this repository lists itself.",
   "owner": {
     "name": "Kastalien Research"
   },
