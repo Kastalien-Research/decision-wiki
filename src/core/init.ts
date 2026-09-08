@@ -17,7 +17,7 @@ directory is the source of truth; pages here are derived from it plus a curated 
 \`\`\`markdown
 ---
 id: D-0003
-date: 2026-09-07T22:10:00Z
+date: 2026-09-07T22:10:00.000Z
 modules: [core]
 supersedes: D-0001
 provisional: false
@@ -50,6 +50,10 @@ What would have to be true to revisit this.
 3. Generated blocks between \`<!-- BEGIN GENERATED: name -->\` and \`<!-- END GENERATED: name -->\`:
    \`decisions\` (governing, then History), \`edges\` (decisions shared with other modules),
    \`global\` (decisions mapped to \`*\`). Do not edit these by hand; run \`generate\`.
+4. Anything else. \`generate\` rewrites only the block bodies, \`generated_hashes\`, \`generated_at\`, and
+   the \`module\`/\`globs\`/\`gate\` keys; every other byte (prose between or after blocks, extra
+   frontmatter keys) survives verbatim and is not a lint finding. A block missing from a page
+   is appended at the end.
 
 ## Index page: \`index.md\`
 

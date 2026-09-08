@@ -20,7 +20,7 @@ invent content; if a field is genuinely unknown, leave it empty rather than gues
 | Alternatives | `--alternatives` | no | What else was on the table and why each lost |
 | Evidence | `--evidence` | no | Links, measurements, test names, doc URLs |
 | Reversal conditions | `--reversal` | no | What would have to be true to revisit this |
-| Modules | `--module` (repeatable) | yes | Module names from `.claude/decision-wiki.json`, or `"*"` for global |
+| Modules | `--module` (repeatable) | yes, unless `--session` is given | Module names from `.claude/decision-wiki.json`, or `"*"` for global. With `--session` and no `--module`, the modules of the files this session touched are used; pass `--module` explicitly when the decision is narrower or wider than that |
 | Supersedes | `--supersedes D-NNNN` | no | An earlier record this one replaces; must exist and not already be superseded |
 | Provisional | `--provisional` | no | Mark when the decision is expected to be revisited soon |
 
@@ -49,8 +49,10 @@ node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" decide \
 ```
 
 `--session` stamps the record with the files this session touched (from the session state
-file the PreToolUse hook maintains) and lets the Stop hook see the record. The command prints
-the new id (for example `D-0007`) and regenerates the wiki.
+file the PreToolUse hook maintains), infers `--module` from them when none is given, and lets
+the Stop hook see the record. The Stop hook is per module: a record must list every gated
+module whose files changed (or `"*"`) to clear the block for it. The command prints the new
+id (for example `D-0007`) and regenerates the wiki.
 
 ## Show
 
