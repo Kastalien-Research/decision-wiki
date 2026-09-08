@@ -521,6 +521,56 @@ check("H12", "harden", "decide -C <repo> from another cwd writes into <repo>, no
   return last.includes("via -C") ? ok() : bad("record not written into the target repo");
 });
 
+check("H13", "harden", "Six concurrent first touches inject the page exactly once; losers allowed and touched", () => {
+  const sid = "h13";
+  for (let i = 0; i < 6; i++) writeFileSync(join(t3, "src", `q${i}.ts`), "export {};\n");
+  const outDirH = mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "dw-h13-"));
+  const payload = (i: number) => JSON.stringify({ session_id: sid, cwd: t3, hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: join(t3, "src", `q${i}.ts`) } });
+  const script = [0, 1, 2, 3, 4, 5].map((i) => `printf '%s' '${payload(i).replace(/'/g, "'\\''")}' | node '${CLI}' hook pre-tool-use > '${join(outDirH, `o${i}.json`)}' 2>/dev/null &`).join("\n") + "\nwait\n";
+  const r = run("bash", ["-c", script], { cwd: t3, timeout: 60_000 });
+  if (r.status !== 0) return bad(`parallel run status=${r.status}`);
+  const outs = [0, 1, 2, 3, 4, 5].map((i) => readFileSync(join(outDirH, `o${i}.json`), "utf8"));
+  const denies = outs.filter((o) => parseJson(o)?.hookSpecificOutput?.permissionDecision === "deny");
+  if (denies.length !== 1) return bad(`expected exactly one deny, got ${denies.length}`);
+  const st = readState(sid);
+  const touched: string[] = st?.touched ?? [];
+  return touched.length === 5 && (st?.surfaced ?? []).includes("core") ? ok() : bad(`touched=${touched.length} surfaced=${JSON.stringify(st?.surfaced)}`);
+});
+check("H14", "harden", "Subagent and parent each get the page once; touched shared; parent Stop blocks", () => {
+  const sid = "h14";
+  sessionStart(t3, sid);
+  const sub = hook(t3, "pre-tool-use", { session_id: sid, cwd: t3, hook_event_name: "PreToolUse", tool_name: "Edit", agent_id: "agentX", agent_type: "claude", tool_input: { file_path: f3("src") } });
+  if (!isDeny(sub)) return bad("subagent first touch not denied");
+  const sub2 = hook(t3, "pre-tool-use", { session_id: sid, cwd: t3, hook_event_name: "PreToolUse", tool_name: "Edit", agent_id: "agentX", agent_type: "claude", tool_input: { file_path: f3("src") } });
+  if (isDeny(sub2)) return bad("subagent retry denied");
+  // Same module as the subagent: the parent's context never saw the page, so it must be denied once too.
+  const parent = pre(t3, sid, f3("src"));
+  if (!isDeny(parent)) return bad("parent first touch in the same module not denied after subagent surfaced it");
+  const parent2 = pre(t3, sid, f3("src"));
+  if (isDeny(parent2)) return bad("parent retry denied");
+  const st = readState(sid);
+  const touched: string[] = st?.touched ?? [];
+  if (!touched.some((p) => p.endsWith("src/a.ts"))) return bad(`touched not shared: ${JSON.stringify(touched)}`);
+  const surf: string[] = st?.surfaced ?? [];
+  if (!surf.includes("core") || !surf.some((k) => k.startsWith("agentX/"))) return bad(`surfaced not per agent: ${JSON.stringify(surf)}`);
+  const s = stop(t3, sid);
+  return isStopBlock(s) ? ok() : bad(`parent Stop did not block for subagent edits: ${short(s.stdout)}`);
+});
+check("H15", "harden", "SessionStart compact/clear forgets surfaced pages; resume keeps them", () => {
+  const sid = "h15";
+  sessionStart(t3, sid);
+  pre(t3, sid, f3("src")); pre(t3, sid, f3("src"));
+  if (!(readState(sid)?.surfaced ?? []).includes("core")) return bad("core not surfaced");
+  hook(t3, "session-start", { session_id: sid, cwd: t3, hook_event_name: "SessionStart", session_start_kind: "resume", source: "resume" });
+  if (!(readState(sid)?.surfaced ?? []).includes("core")) return bad("resume reset surfaced");
+  hook(t3, "session-start", { session_id: sid, cwd: t3, hook_event_name: "SessionStart", session_start_kind: "compact", source: "compact" });
+  const st = readState(sid);
+  if ((st?.surfaced ?? []).length !== 0) return bad(`compact did not reset: ${JSON.stringify(st?.surfaced)}`);
+  if (!(st?.touched ?? []).some((p: string) => p.endsWith("src/a.ts"))) return bad("compact lost touched");
+  const again = pre(t3, sid, f3("src"));
+  return isDeny(again) ? ok() : bad("edit after compact not re-injected");
+});
+
 // ---------- report ----------
 const core = results.filter((r) => r.tier === "core");
 const full = results.filter((r) => r.tier === "full");
