@@ -1,6 +1,6 @@
 {
   "name": "decision-wiki",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Claude Code plugin: per-module decision context from an append-only ledger",
   "private": true,
   "type": "module",
