@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "paths": {
+    "decisionsDir": "decisions",
+    "wikiDir": "docs/wiki",
+    "stateDir": ".claude/state/decision-wiki"
+  },
+  "budgets": {
+    "injectionBytes": 8192,
+    "pageWholesaleBytes": 4096
+  },
+  "modules": {
+    "core": {
+      "globs": ["src/**"],
+      "why": "The CLI and the pure core it drives: ledger, rendering, lint, check, and the three hook handlers.",
+      "gate": true
+    },
+    "plugin": {
+      "globs": [".claude-plugin/**", "hooks/**", "skills/**", "bin/**"],
+      "why": "The Claude Code-facing surface: manifest, hook wiring, skills, and the shell shim.",
+      "gate": false
+    }
+  }
+}
