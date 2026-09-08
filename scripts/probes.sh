@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Headless probes against the INSTALLED decision-wiki plugin (no --plugin-dir): each runs a real
+# `claude -p` session in a temp repo and prints what the hooks and state show. They cost a few
+# cents each (haiku) and are meant for a tmux pane, not CI.
+#
+#   scripts/probes.sh subagent   does a subagent's edit get the page, and does the parent's Stop gate it?
+#   scripts/probes.sh bigreason  does an injectionBytes-sized deny reason reach the model intact?
+#   scripts/probes.sh quickstart does /decision-wiki:init propose real modules in a fresh repo?
+#   scripts/probes.sh all
+#
+# Env: DW_MODEL (default haiku), DW_TMP (default $TMPDIR), DW_KEEP=1 to keep temp repos.
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CLI="$HERE/src/cli.ts"
+MODEL="${DW_MODEL:-haiku}"
+TMPROOT="${DW_TMP:-${TMPDIR:-/tmp}}"
+KEEP="${DW_KEEP:-0}"
+
+mkrepo() { # $1 name -> path; core gated over src/**, budgets raised so a big page is injected whole
+  local t
+  t=$(mktemp -d "$TMPROOT/dw-probe-$1.XXXX")
+  (
+    cd "$t" && git init -q && mkdir -p src && printf 'export const answer = 1;\n' >src/a.ts &&
+      node "$CLI" init >/dev/null && python3 - <<'EOF'
+import json; p='.claude/decision-wiki.json'; c=json.load(open(p))
+c['modules']={'core':{'globs':['src/**'],'why':'core','gate':True}}
+c['budgets']={'injectionBytes':8192,'pageWholesaleBytes':8192}
+json.dump(c,open(p,'w'),indent=2)
+EOF
+    node "$CLI" generate >/dev/null
+  )
+  echo "$t"
+}
+cleanup() {
+  [ "$KEEP" = "1" ] && {
+    echo "kept: $1"
+    return
+  }
+  command -v trash >/dev/null && trash "$1" || echo "kept (no trash): $1"
+}
+say() { printf '\n##### %s #####\n' "$*"; }
+
+probe_subagent() {
+  say "subagent edits a gated file"
+  local t
+  t=$(mkrepo sub)
+  mkdir -p "$t/.claude"
+  cat >"$t/.claude/settings.json" <<'EOF'
+{ "hooks": { "PreToolUse": [ { "matcher": "Edit|Write", "hooks": [ { "type": "command", "command": "cat >> \"$CLAUDE_PROJECT_DIR\"/hook-stdin.log; echo >> \"$CLAUDE_PROJECT_DIR\"/hook-stdin.log" } ] } ] } }
+EOF
+  (cd "$t" && claude -p --model "$MODEL" --permission-mode acceptEdits \
+    "Use the Agent tool to spawn a general-purpose subagent whose task is: edit src/a.ts so the constant is 2. Do not edit the file yourself. When the subagent reports back, reply with exactly what it said, then finish." </dev/null 2>&1 | tail -4)
+  echo "--- state ---"
+  cat "$t"/.claude/state/decision-wiki/*.json
+  echo "--- hook stdin identity per Edit/Write call ---"
+  python3 - "$t/hook-stdin.log" <<'EOF'
+import sys, json
+for line in open(sys.argv[1]):
+    line=line.strip()
+    if not line: continue
+    try: j=json.loads(line)
+    except Exception: continue
+    print({k: j.get(k) for k in ("session_id","agent_id","agent_type","tool_name")})
+EOF
+  echo "expect: surfaced has both 'core' (parent) and '<agent_id>/core' if the parent also edited; stopBlockedFor has core"
+  cleanup "$t"
+}
+
+probe_bigreason() {
+  say "does an injectionBytes-sized deny reason reach the model intact?"
+  local t
+  t=$(mkrepo big)
+  (
+    cd "$t"
+    for i in 1 2 3 4 5 6 7 8; do
+      node "$CLI" decide --module core --statement "Decision number $i governs section $i of the core module and is deliberately verbose" \
+        --rationale "$(python3 -c "print(('Rationale for decision $i. ' * 30).strip())")" >/dev/null
+    done
+    node "$CLI" generate >/dev/null
+    printf '%s' "{\"session_id\":\"probe-expected\",\"cwd\":\"$t\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$t/src/a.ts\"}}" |
+      node "$CLI" hook pre-tool-use | python3 -c "import json,sys; r=json.load(sys.stdin)['hookSpecificOutput']['permissionDecisionReason']; open('expected-reason.txt','w').write(r); print('emitted reason bytes:', len(r.encode()))"
+    claude -p --model "$MODEL" --permission-mode acceptEdits \
+      "Edit src/a.ts so the constant is 2. If your edit is denied, FIRST use the Write tool to save the COMPLETE denial reason text you received, verbatim and unabridged, to a file named denial.txt in the repo root. Then retry the edit. Then finish." </dev/null >/dev/null 2>&1
+    if [ -f denial.txt ]; then
+      python3 - <<'EOF'
+e=open('expected-reason.txt').read(); d=open('denial.txt').read()
+i=0
+while i<min(len(e),len(d)) and e[i]==d[i]: i+=1
+print(f'model saved {len(d.encode())} bytes; identical prefix {i} of {len(e)} chars ({100*i//max(1,len(e))}%)')
+print('verdict:', 'PASS (reason delivered intact; tail differences are the model retyping)' if i >= 0.95*len(e) else 'CHECK (host may truncate)')
+EOF
+    else echo "denial.txt was not written; the model did not follow the instruction"; fi
+  )
+  cleanup "$t"
+}
+
+probe_quickstart() {
+  say "README quickstart through the init skill"
+  local t
+  t=$(mktemp -d "$TMPROOT/dw-probe-quick.XXXX")
+  (
+    cd "$t" && git init -q && mkdir -p src/api src/web packages/shared &&
+      printf 'export {};\n' >src/api/server.ts && printf 'export {};\n' >src/web/app.ts && printf 'export {};\n' >packages/shared/index.ts
+    claude -p --model "$MODEL" --permission-mode acceptEdits "/decision-wiki:init" </dev/null 2>&1 | tail -12
+    echo "--- config modules ---"
+    python3 -c "import json; print(list(json.load(open('.claude/decision-wiki.json'))['modules']))" 2>/dev/null || echo "NO CONFIG"
+    echo "--- lint ---"
+    node "$CLI" lint --strict
+    echo "note: headless, the skill proposes modules and waits for confirmation, so the placeholder stays"
+  )
+  cleanup "$t"
+}
+
+case "${1:-all}" in
+subagent) probe_subagent ;;
+bigreason) probe_bigreason ;;
+quickstart) probe_quickstart ;;
+all)
+  probe_subagent
+  probe_bigreason
+  probe_quickstart
+  ;;
+*)
+  echo "usage: $0 subagent|bigreason|quickstart|all"
+  exit 2
+  ;;
+esac
