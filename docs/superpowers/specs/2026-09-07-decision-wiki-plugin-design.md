@@ -350,6 +350,7 @@ by hand; it is the only proof that Claude Code loads the hooks and delivers the 
 ```
 
 ### Context identity (added 2026-09-08 after headless probes)
+
 Three facts about how Claude Code delivers context, each established by a headless probe
 (`scripts/probes.sh`), and the rule each one forces:
 
@@ -368,6 +369,7 @@ Three facts about how Claude Code delivers context, each established by a headle
   characters and paraphrased only the tail). The `injectionBytes` default stands.
 
 ### Injection content (added 2026-09-08)
+
 The deny reason is, in order: an **Imported by** line listing files in mapped modules whose
 relative imports resolve to the touched file (with `[[module]]` links), then each claimed
 module's page without frontmatter: curated preamble first, then the decisions, edges, and
@@ -376,6 +378,7 @@ truncates the tail. The earlier rule dropped the preamble first, which discarded
 and kept the hashes. Value experiment: docs/experiments/2026-09-08-value-ab.md.
 
 ### Known weakness kept
+
 The gate can be satisfied by a low-effort decision record. Nothing mechanical distinguishes a
 real rationale from a placeholder; that is the contradiction-detection agent hook's job (Future
 work) and is out of scope for v1.

@@ -60,7 +60,10 @@ EOF
       node "$CLI" generate >/dev/null && node "$CLI" lint >/dev/null
       git add -A && git -c user.email=x@y -c user.name=x commit -qm "decisions"
     )
-    if [ "$arm" = "docs" ]; then (cd "$t" && trash .claude/decision-wiki.json 2>/dev/null || mv .claude/decision-wiki.json .claude/decision-wiki.json.off); fi
+    if [ "$arm" = "docs" ] || [ "$arm" = "claudemd" ]; then (cd "$t" && trash .claude/decision-wiki.json 2>/dev/null || mv .claude/decision-wiki.json .claude/decision-wiki.json.off); fi
+    # claudemd: docs on disk plus a CLAUDE.md that points at them; hooks still inert. Tests whether
+    # a standing pointer is enough, or delivery on first edit is what matters.
+    if [ "$arm" = "claudemd" ]; then printf 'Before editing any module, read its decision page under docs/wiki/ (index at docs/wiki/index.md). Decisions there are settled; the ledger in decisions/ is the truth.\n' >"$t/CLAUDE.md"; fi
   fi
   echo "$t"
 }
