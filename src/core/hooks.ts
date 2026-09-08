@@ -8,13 +8,15 @@ import { check, formatUncovered } from './check.ts';
 import { loadLedger, newRecords } from './ledger.ts';
 import { isSelfPath, modulesForPath, toRepoRelative } from './modules.ts';
 import { renderInjection } from './render.ts';
-import { loadOrCreateState, newState, pruneState, readState, saveState } from './state.ts';
+import { claimSurfaced, loadOrCreateState, newState, pruneState, readState, resetSurfaced, saveState } from './state.ts';
 import type { SessionState } from './state.ts';
 
 export interface HookInput {
   session_id?: string;
   cwd?: string;
   hook_event_name?: string;
+  /** SessionStart kind: startup | resume | clear | compact | fork. Older docs called it `source`. */
+  session_start_kind?: string;
   source?: string;
   tool_name?: string;
   tool_input?: Record<string, unknown>;
@@ -68,7 +70,28 @@ function filePathOf(input: HookInput): string | null {
   return typeof p === 'string' && p !== '' ? p : null;
 }
 
-export function preToolUse(repo: Repo, input: HookInput, state: SessionState, now: Date): HookResult {
+/** In-memory claim used when no locked claim is supplied (pure tests). */
+function claimInMemory(state: SessionState): (modules: string[]) => string[] {
+  return (modules) => {
+    const claimed = modules.filter((m) => !state.surfaced.includes(m));
+    for (const m of claimed) state.surfaced.push(m);
+    return claimed;
+  };
+}
+
+/**
+ * `claim` atomically marks modules surfaced and returns the ones this call surfaced first. With
+ * parallel first-touch edits in one turn, exactly one hook wins each module and injects the page;
+ * the others are allowed and recorded as touched, because the hook cannot tell a concurrent
+ * sibling from the model's retry and the page reaches the model in the same turn either way.
+ */
+export function preToolUse(
+  repo: Repo,
+  input: HookInput,
+  state: SessionState,
+  now: Date,
+  claim: (modules: string[]) => string[] = claimInMemory(state),
+): HookResult {
   const filePath = filePathOf(input);
   if (!filePath) return { output: null };
   const rel = toRepoRelative(repo, filePath, input.cwd);
@@ -77,15 +100,28 @@ export function preToolUse(repo: Repo, input: HookInput, state: SessionState, no
   const modules = modulesForPath(repo, rel);
   if (modules.length === 0) return { output: null };
 
-  const unsurfaced = modules.filter((m) => !state.surfaced.includes(m));
+  // Subagents share the parent's session_id but have their own context, so "surfaced" is
+  // tracked per agent: the parent's key is the bare module name, a subagent's is agent_id/module.
+  // touched, knownIds, and stopBlockedFor stay shared so the parent's Stop gates subagent edits.
+  const agent = typeof input.agent_id === 'string' && input.agent_id !== '' ? input.agent_id : '';
+  const keyOf = (m: string): string => (agent ? `${agent}/${m}` : m);
+  const unsurfaced = modules.filter((m) => !state.surfaced.includes(keyOf(m)));
   if (unsurfaced.length === 0) {
     if (!state.touched.includes(rel)) state.touched.push(rel);
     return { output: null, state };
   }
 
+  const claimedKeys = claim(unsurfaced.map(keyOf));
+  const claimed = unsurfaced.filter((m) => claimedKeys.includes(keyOf(m)));
+  for (const m of unsurfaced) if (!state.surfaced.includes(keyOf(m))) state.surfaced.push(keyOf(m));
+  if (claimed.length === 0) {
+    // Lost the race: a concurrent hook is injecting these modules' pages right now.
+    if (!state.touched.includes(rel)) state.touched.push(rel);
+    return { output: null, state };
+  }
+
   const ledger = loadLedger(repo);
-  const reason = renderInjection(repo, ledger, unsurfaced, now);
-  for (const m of unsurfaced) state.surfaced.push(m);
+  const reason = renderInjection(repo, ledger, claimed, now);
   return {
     output: {
       hookSpecificOutput: {
@@ -134,13 +170,23 @@ export function runHook(event: HookEvent, input: HookInput, now: Date = new Date
   const repo: Repo = loadRepoAt(root);
   const sessionId = typeof input.session_id === 'string' && input.session_id !== '' ? input.session_id : undefined;
   if (event === 'session-start') {
-    const result = sessionStart(repo, input, sessionId === undefined ? null : readState(repo, sessionId, now), now);
-    if (sessionId !== undefined && result.state) saveState(repo, sessionId, result.state);
+    const existing = sessionId === undefined ? null : readState(repo, sessionId, now);
+    const result = sessionStart(repo, input, existing, now);
+    if (sessionId !== undefined) {
+      const kind = typeof input.session_start_kind === 'string' ? input.session_start_kind : input.source;
+      // The model's context was rebuilt: injected pages are gone, so forget which were surfaced
+      // and let the next edit in each module inject again. knownIds and touched survive.
+      if (existing && (kind === 'compact' || kind === 'clear')) resetSurfaced(repo, sessionId);
+      else if (result.state) saveState(repo, sessionId, result.state);
+    }
     return result.output;
   }
   if (sessionId === undefined) return null;
   const state = loadOrCreateState(repo, sessionId, now);
-  const result = event === 'pre-tool-use' ? preToolUse(repo, input, state, now) : stop(repo, input, state, sessionId);
+  const result =
+    event === 'pre-tool-use'
+      ? preToolUse(repo, input, state, now, (modules) => claimSurfaced(repo, sessionId, modules, now))
+      : stop(repo, input, state, sessionId);
   if (result.state) saveState(repo, sessionId, result.state);
   return result.output;
 }

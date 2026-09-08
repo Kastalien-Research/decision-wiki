@@ -127,22 +127,60 @@ function acquireLock(lockDir: string): (() => void) | null {
 }
 
 /**
- * Persist state atomically: under the lock, re-read the file, union the arrays with `state`,
- * write to a temp file in the state dir, then rename over the target. Returns what was written.
+ * Read-modify-write under the lock: `fn` receives what is on disk (null when absent) and returns
+ * what to publish. The result is written to a temp file in the state dir and renamed over the
+ * target. Every mutation of the state file goes through here so concurrent hook processes see
+ * each other's writes.
  */
-export function saveState(repo: Repo, sessionId: string, state: SessionState): SessionState {
+export function updateState(repo: Repo, sessionId: string, fn: (disk: SessionState | null) => SessionState): SessionState {
   mkdirSync(repo.stateDir, { recursive: true });
   const target = statePath(repo, sessionId);
   const release = acquireLock(`${target}.lock`);
   try {
-    const merged = mergeState(readState(repo, sessionId, new Date()), state);
+    const next = fn(readState(repo, sessionId, new Date()));
     const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(merged, null, 2) + '\n');
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
     renameSync(tmp, target);
-    return merged;
+    return next;
   } finally {
     if (release) release();
   }
+}
+
+/** Persist state by unioning its arrays with what is on disk (knownIds from disk wins). */
+export function saveState(repo: Repo, sessionId: string, state: SessionState): SessionState {
+  return updateState(repo, sessionId, (disk) => mergeState(disk, state));
+}
+
+/**
+ * Claim modules as surfaced, atomically. Returns the modules this call surfaced first; a module
+ * another concurrent hook already claimed is not returned, so the page for a module is injected
+ * exactly once even when several first-touch edits run in parallel. The losers are allowed:
+ * the hook cannot tell a concurrent sibling from the model's retry, and the page reaches the
+ * model in the same turn via the winner's denial.
+ */
+export function claimSurfaced(repo: Repo, sessionId: string, modules: string[], now: Date): string[] {
+  let claimed: string[] = [];
+  updateState(repo, sessionId, (disk) => {
+    const s = disk ?? newState(repo, now);
+    claimed = modules.filter((m) => !s.surfaced.includes(m));
+    s.surfaced = union(s.surfaced, claimed);
+    return s;
+  });
+  return claimed;
+}
+
+/**
+ * Forget which pages were injected, keeping knownIds, touched, and stopBlockedFor. Used when the
+ * model's context was rebuilt (compact, clear): the pages are gone from context, so the next edit
+ * in each module must inject again. Returns null when there is no state to reset.
+ */
+export function resetSurfaced(repo: Repo, sessionId: string): SessionState | null {
+  if (!existsSync(statePath(repo, sessionId))) return null;
+  return updateState(repo, sessionId, (disk) => {
+    if (!disk) return newState(repo, new Date());
+    return { ...disk, surfaced: [] };
+  });
 }
 
 /** Delete state files older than `maxAgeMs`; returns the number removed. Housekeeping only. */
