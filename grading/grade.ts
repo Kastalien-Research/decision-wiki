@@ -571,6 +571,16 @@ check("H15", "harden", "SessionStart compact/clear forgets surfaced pages; resum
   return isDeny(again) ? ok() : bad("edit after compact not re-injected");
 });
 
+check("H16", "harden", "Deny reason leads with the files that import the touched file, in module vocabulary", () => {
+  writeFileSync(join(t3, "lib", "uses-src.ts"), "import { a } from '../src/a.ts';\nexport const b = a;\n");
+  writeFileSync(join(t3, "ext", "uses-src-noext.ts"), "const m = require('../src/a');\n");
+  const r = pre(t3, "h16", f3("src"));
+  if (!isDeny(r)) return bad("first touch not denied");
+  const reason = denyReason(r);
+  if (!/^\*\*Imported by\*\*/.test(reason)) return bad(`reason does not start with the importers line: ${short(reason, 120)}`);
+  return reason.includes("lib/uses-src.ts ([[lib]])") && reason.includes("ext/uses-src-noext.ts ([[ext]])") ? ok() : bad(`importers missing: ${short(reason, 200)}`);
+});
+
 // ---------- report ----------
 const core = results.filter((r) => r.tier === "core");
 const full = results.filter((r) => r.tier === "full");

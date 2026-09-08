@@ -148,8 +148,11 @@ PreToolUse (Edit|Write|MultiEdit|NotebookEdit), path = tool_input.file_path | no
   every matched module surfaced -> allow, no output; append path to touched
      (surfaced is checked per context: bare module for the parent, agent_id/module for a subagent)
   any module unsurfaced         -> claim it under the lock
-     claimed something          -> deny; reason = page(s) (whole page if <= pageWholesaleBytes,
-                                   else generated blocks + pointer), truncated to injectionBytes,
+     claimed something          -> deny; reason = "Imported by" line (files in mapped modules whose
+                                   relative imports resolve to the touched file, with [[module]] links),
+                                   then each page without frontmatter: curated preamble first, then
+                                   decisions, edges, global (global replaced by a pointer when the page
+                                   exceeds pageWholesaleBytes); truncated to injectionBytes,
                                    ending "Retry the edit now; it will be allowed."
      claimed nothing (a parallel hook won) -> allow, no output; append path to touched
   no session_id                 -> allow, no output, no state written
