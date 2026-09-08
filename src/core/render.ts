@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Repo } from './config.ts';
+import { formatImporters, importersOf } from './deps.ts';
 import { formatFrontmatter, splitDocument } from './frontmatter.ts';
 import type { Frontmatter } from './frontmatter.ts';
 import type { DecisionRecord, Ledger } from './ledger.ts';
@@ -230,9 +231,14 @@ export function generate(repo: Repo, now: Date = new Date()): string[] {
 
 // ---- injection text for the PreToolUse hook ---------------------------------
 
-export function renderInjection(repo: Repo, ledger: Ledger, modules: string[], now: Date): string {
+export function renderInjection(repo: Repo, ledger: Ledger, modules: string[], now: Date, touchedRel?: string): string {
   const { injectionBytes, pageWholesaleBytes } = repo.config.budgets;
   const parts: string[] = [];
+  // What else leans on the file being edited, in module vocabulary, ahead of the pages.
+  if (touchedRel) {
+    const line = formatImporters(touchedRel, importersOf(repo, touchedRel));
+    if (line !== '') parts.push(line);
+  }
   for (const module of modules) {
     const rel = `${repo.config.paths.wikiDir}/${module}.md`;
     const p = modulePagePath(repo, module);

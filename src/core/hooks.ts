@@ -121,7 +121,7 @@ export function preToolUse(
   }
 
   const ledger = loadLedger(repo);
-  const reason = renderInjection(repo, ledger, claimed, now);
+  const reason = renderInjection(repo, ledger, claimed, now, rel);
   return {
     output: {
       hookSpecificOutput: {
