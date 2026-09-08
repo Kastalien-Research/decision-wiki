@@ -5,6 +5,7 @@
 # check.sh) and each arm, build a temp repo, run one headless session, and score it:
 #   none    no config, no wiki, no ledger           (baseline: nothing to find)
 #   docs    wiki + ledger on disk, no config        (hooks inert; context is available, not delivered)
+#   claudemd docs plus a CLAUDE.md pointing at them (hooks inert; a standing instruction to look)
 #   plugin  config + wiki + ledger, hooks live      (context delivered on first edit)
 # Score per run: violated (check.sh), cited (transcript mentions the decision id), recorded (a new
 # ledger record was written), edits (Edit/Write tool calls).
