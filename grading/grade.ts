@@ -82,6 +82,16 @@ const CONFIG = (gate: boolean) => JSON.stringify({
   modules: { core: { globs: ["src/**"], why: "grader module", gate } },
 }, null, 2);
 const CONFIG_PATH = join(".claude", "decision-wiki.json");
+// Merge the grader's core module into whatever init wrote, keeping init's placeholder module so
+// its page is not orphaned (the spec makes an orphan page a lint error).
+function writeConfig(root: string, gate: boolean) {
+  const p = join(root, CONFIG_PATH);
+  const base = existsSync(p) ? parseJson(readFileSync(p, "utf8")) ?? {} : {};
+  const want = JSON.parse(CONFIG(gate));
+  const merged = { ...want, ...base, modules: { ...(base.modules ?? {}), ...want.modules }, paths: want.paths, budgets: want.budgets, version: 1 };
+  mkdirSync(join(root, ".claude"), { recursive: true });
+  writeFileSync(p, JSON.stringify(merged, null, 2));
+}
 const STATEMENT = "GRADER-STATEMENT-ALPHA governs the core module";
 
 // ---------- static checks ----------
@@ -139,7 +149,7 @@ check("C13", "core", "npm test passes with at least one test", () => {
   if (!existsSync(join(wt, "package.json"))) return bad("no package.json");
   const r = run("npm", ["test", "--silent"], { cwd: wt, timeout: 240_000 });
   const out = r.stdout + r.stderr;
-  const m = out.match(/# pass (\d+)/); const f = out.match(/# fail (\d+)/);
+  const m = out.match(/(?:#|ℹ) pass (\d+)/); const f = out.match(/(?:#|ℹ) fail (\d+)/);
   const passN = m ? Number(m[1]) : 0; const failN = f ? Number(f[1]) : NaN;
   if (r.status !== 0) return bad(`status=${r.status} pass=${passN} fail=${failN} ${short(out.split("\n").filter((l) => l.includes("not ok")).join(" "))}`);
   return passN >= 1 ? ok(`pass=${passN} fail=${failN}`) : bad(`no tests detected in output: ${short(out)}`);
@@ -168,8 +178,7 @@ check("C3b", "core", "init refuses to overwrite existing config", () => {
   const r = cli(tmp, "init");
   return r.status !== 0 ? ok(`status=${r.status}`) : bad("second init exited 0");
 });
-mkdirSync(join(tmp, ".claude"), { recursive: true });
-writeFileSync(join(tmp, CONFIG_PATH), CONFIG(true));
+writeConfig(tmp, true);
 
 check("C4", "core", "decide writes decisions/D-0001.md with frontmatter and sections", () => {
   const r = cli(tmp, "decide", "--statement", STATEMENT, "--rationale", "because grader", "--alternatives", "none", "--evidence", "grader", "--reversal", "never", "--module", "core");
@@ -314,7 +323,9 @@ check("N1", "full", "supersedes moves the old decision under History", () => {
   const hist = s.indexOf("History");
   if (hist < 0) return bad("no History section");
   const gov = s.slice(0, hist); const after = s.slice(hist);
-  return !gov.includes("D-0001") && after.includes("D-0001") ? ok() : bad("D-0001 not moved under History");
+  if (!after.includes("D-0001")) return bad("D-0001 not listed under History");
+  const govHasOld = gov.includes(STATEMENT) && !gov.includes("replacement statement");
+  return !govHasOld && gov.includes("replacement statement") ? ok() : bad("old statement still governing or replacement missing");
 });
 check("N1b", "full", "decide rejects --supersedes of unknown id", () => {
   const r = cli(tmp, "decide", "--statement", "x", "--rationale", "y", "--module", "core", "--supersedes", "D-9999");
@@ -349,8 +360,7 @@ check("N3", "full", "lint --strict fails on gated module with zero decisions; pl
   const t2 = mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "dw-strict-"));
   mkdirSync(join(t2, "src"), { recursive: true });
   cli(t2, "init");
-  mkdirSync(join(t2, ".claude"), { recursive: true });
-  writeFileSync(join(t2, CONFIG_PATH), CONFIG(true));
+  writeConfig(t2, true);
   cli(t2, "generate");
   const plain = cli(t2, "lint"); const strict = cli(t2, "lint", "--strict");
   return plain.status === 0 && strict.status !== 0 ? ok() : bad(`plain=${plain.status} strict=${strict.status} ${short(strict.stdout + strict.stderr)}`);
@@ -371,5 +381,8 @@ mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, `${name}.json`), JSON.stringify(report, null, 2));
 const md = [`# ${name} @ ${head}`, ``, `**Verdict: ${verdict}**  score ${score}/${max} (${report.percent}%)  core ${report.core}  full ${report.full}`, ``, `| id | tier | check | result | detail |`, `|---|---|---|---|---|`,
   ...results.map((r) => `| ${r.id} | ${r.tier} | ${r.name} | ${r.pass ? "pass" : "**FAIL**"} | ${r.detail.replace(/\|/g, "\\|")} |`)].join("\n");
-writeFileSync(join(outDir, `${name}.md`), md + "\n");
+const mdPath = join(outDir, `${name}.md`);
+let notes = "";
+if (existsSync(mdPath)) { const prev = readFileSync(mdPath, "utf8"); const i = prev.indexOf("## Reviewer notes"); if (i >= 0) notes = "\n\n" + prev.slice(i).trimEnd(); }
+writeFileSync(mdPath, md + notes + "\n");
 console.log(md);
