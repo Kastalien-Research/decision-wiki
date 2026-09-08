@@ -2,11 +2,12 @@
   "worktree": "/Users/b.c.nims/dev/employment-ops-home/actual-ai-wt/impl-3",
   "head": "74b13b0",
   "verdict": "FAIL",
-  "score": 127,
-  "max": 132,
-  "percent": 96,
+  "score": 133,
+  "max": 165,
+  "percent": 81,
   "core": "19/20",
   "full": "16/16",
+  "harden": "2/11",
   "results": [
     {
       "id": "C1",
@@ -259,6 +260,83 @@
       "name": "lint --strict fails on gated module with zero decisions; plain lint passes",
       "pass": true,
       "detail": ""
+    },
+    {
+      "id": "H1",
+      "tier": "harden",
+      "name": "Stop ignores mtime: refreshed old record does not satisfy the gate",
+      "pass": false,
+      "detail": "stop passed on refreshed old record: "
+    },
+    {
+      "id": "H2",
+      "tier": "harden",
+      "name": "SessionStart creates state; decision recorded before first edit satisfies Stop",
+      "pass": false,
+      "detail": "state lacks knownIds: {\"startedAt\":\"2026-09-08T01:13:29Z\",\"surfaced\":[],\"touched\":[],\"stopBlocked\":false}"
+    },
+    {
+      "id": "H3a",
+      "tier": "harden",
+      "name": "Stop blocks when the only new decision maps to an unrelated module",
+      "pass": false,
+      "detail": "stop passed with unrelated decision: "
+    },
+    {
+      "id": "H3b",
+      "tier": "harden",
+      "name": "Second Stop in the same session passes (one-shot for that module)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "H3c",
+      "tier": "harden",
+      "name": "Touching a further gated module after a block blocks again once",
+      "pass": false,
+      "detail": "no block for newly touched ext: "
+    },
+    {
+      "id": "H3d",
+      "tier": "harden",
+      "name": "check requires the added decision to map to the changed gated module",
+      "pass": false,
+      "detail": "check passed with a decision mapped only to ext"
+    },
+    {
+      "id": "H4",
+      "tier": "harden",
+      "name": "Concurrent PreToolUse hooks do not lose touched files",
+      "pass": false,
+      "detail": "lost touched entries: p5 (touched=[\"src/p4.ts\",\"src/p1.ts\",\"src/p6.ts\",\"src/p3.ts\",\"src/p2.ts\"])"
+    },
+    {
+      "id": "H5",
+      "tier": "harden",
+      "name": "Prose after the last generated block survives generate and lint",
+      "pass": false,
+      "detail": "trailing prose dropped by generate"
+    },
+    {
+      "id": "H6",
+      "tier": "harden",
+      "name": "decide rejects a module not in config",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "H7",
+      "tier": "harden",
+      "name": "decide --session with no --module infers modules from touched files",
+      "pass": false,
+      "detail": "status=2 decision-wiki: decide requires at least one --module (or --module \"*\") usage: decision-wiki <command> [options] init scaffold config, wiki, ledger, gitignore entry decide --statement S --rationale R append a decision record and regenerate [--alternatives A] [--evidence E] [--reversal V] [--module m]"
+    },
+    {
+      "id": "H8",
+      "tier": "harden",
+      "name": "Hooks without session_id act statelessly",
+      "pass": false,
+      "detail": "pre status=0 {\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"decision-wiki: first edit this session in module(s) app, core (src/a.ts). Read the decision context below before changing anything, then retry.\\n\\n--- docs/wiki/app.md ---\\n---\\nmodule: app\\ng"
     }
   ]
 }

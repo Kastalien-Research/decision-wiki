@@ -2,11 +2,12 @@
   "worktree": "/Users/b.c.nims/dev/employment-ops-home/actual-ai-wt/impl-2",
   "head": "6a67a1b",
   "verdict": "PASS",
-  "score": 132,
-  "max": 132,
-  "percent": 100,
+  "score": 144,
+  "max": 165,
+  "percent": 87,
   "core": "20/20",
   "full": "16/16",
+  "harden": "4/11",
   "results": [
     {
       "id": "C1",
@@ -259,6 +260,83 @@
       "name": "lint --strict fails on gated module with zero decisions; plain lint passes",
       "pass": true,
       "detail": ""
+    },
+    {
+      "id": "H1",
+      "tier": "harden",
+      "name": "Stop ignores mtime: refreshed old record does not satisfy the gate",
+      "pass": false,
+      "detail": "stop passed on refreshed old record: "
+    },
+    {
+      "id": "H2",
+      "tier": "harden",
+      "name": "SessionStart creates state; decision recorded before first edit satisfies Stop",
+      "pass": false,
+      "detail": "SessionStart did not create the state file"
+    },
+    {
+      "id": "H3a",
+      "tier": "harden",
+      "name": "Stop blocks when the only new decision maps to an unrelated module",
+      "pass": false,
+      "detail": "stop passed with unrelated decision: "
+    },
+    {
+      "id": "H3b",
+      "tier": "harden",
+      "name": "Second Stop in the same session passes (one-shot for that module)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "H3c",
+      "tier": "harden",
+      "name": "Touching a further gated module after a block blocks again once",
+      "pass": false,
+      "detail": "no block for newly touched ext: "
+    },
+    {
+      "id": "H3d",
+      "tier": "harden",
+      "name": "check requires the added decision to map to the changed gated module",
+      "pass": false,
+      "detail": "check passed with a decision mapped only to ext"
+    },
+    {
+      "id": "H4",
+      "tier": "harden",
+      "name": "Concurrent PreToolUse hooks do not lose touched files",
+      "pass": false,
+      "detail": "lost touched entries: p1,p5 (touched=[\"src/p2.ts\",\"src/p3.ts\",\"src/p4.ts\",\"src/p6.ts\"])"
+    },
+    {
+      "id": "H5",
+      "tier": "harden",
+      "name": "Prose after the last generated block survives generate and lint",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "H6",
+      "tier": "harden",
+      "name": "decide rejects a module not in config",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "H7",
+      "tier": "harden",
+      "name": "decide --session with no --module infers modules from touched files",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "id": "H8",
+      "tier": "harden",
+      "name": "Hooks without session_id act statelessly",
+      "pass": false,
+      "detail": "pre status=0 {\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"decision-wiki: first edit in modules app, core this session. Governing decisions follow; read them before changing the code.\\n\\n---\\nmodule: app\\nglobs: [src/**]\\ngate: false\\ngenerated_hashes"
     }
   ]
 }

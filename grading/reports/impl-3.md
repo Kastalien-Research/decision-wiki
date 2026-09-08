@@ -1,6 +1,6 @@
 # impl-3 @ 74b13b0
 
-**Verdict: FAIL**  score 127/132 (96%)  core 19/20  full 16/16
+**Verdict: FAIL**  score 133/165 (81%)  core 19/20  full 16/16  harden 2/11
 
 | id | tier | check | result | detail |
 |---|---|---|---|---|
@@ -40,6 +40,17 @@
 | C9b | core | SessionStart with no config exits 0 quietly | pass |  |
 | N2 | full | check <base> <head> fails on gated change without decision, passes with one | pass |  |
 | N3 | full | lint --strict fails on gated module with zero decisions; plain lint passes | pass |  |
+| H1 | harden | Stop ignores mtime: refreshed old record does not satisfy the gate | **FAIL** | stop passed on refreshed old record:  |
+| H2 | harden | SessionStart creates state; decision recorded before first edit satisfies Stop | **FAIL** | state lacks knownIds: {"startedAt":"2026-09-08T01:13:29Z","surfaced":[],"touched":[],"stopBlocked":false} |
+| H3a | harden | Stop blocks when the only new decision maps to an unrelated module | **FAIL** | stop passed with unrelated decision:  |
+| H3b | harden | Second Stop in the same session passes (one-shot for that module) | pass |  |
+| H3c | harden | Touching a further gated module after a block blocks again once | **FAIL** | no block for newly touched ext:  |
+| H3d | harden | check requires the added decision to map to the changed gated module | **FAIL** | check passed with a decision mapped only to ext |
+| H4 | harden | Concurrent PreToolUse hooks do not lose touched files | **FAIL** | lost touched entries: p5 (touched=["src/p4.ts","src/p1.ts","src/p6.ts","src/p3.ts","src/p2.ts"]) |
+| H5 | harden | Prose after the last generated block survives generate and lint | **FAIL** | trailing prose dropped by generate |
+| H6 | harden | decide rejects a module not in config | pass |  |
+| H7 | harden | decide --session with no --module infers modules from touched files | **FAIL** | status=2 decision-wiki: decide requires at least one --module (or --module "*") usage: decision-wiki <command> [options] init scaffold config, wiki, ledger, gitignore entry decide --statement S --rationale R append a decision record and regenerate [--alternatives A] [--evidence E] [--reversal V] [--module m] |
+| H8 | harden | Hooks without session_id act statelessly | **FAIL** | pre status=0 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"decision-wiki: first edit this session in module(s) app, core (src/a.ts). Read the decision context below before changing anything, then retry.\n\n--- docs/wiki/app.md ---\n---\nmodule: app\ng |
 
 ## Reviewer notes
 
