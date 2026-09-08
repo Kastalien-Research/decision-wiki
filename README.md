@@ -287,6 +287,15 @@ This repository dogfoods the plugin: `core` (`src/**`, gated) and `plugin` (mani
 skills, shim) are mapped in `.claude/decision-wiki.json`, and `decisions/` holds the decisions
 made while building it.
 
+### Evidence that it changes behavior
+
+`docs/experiments/2026-09-08-value-ab.md`: three scenarios where a recorded decision explains a
+curious piece of code and a task tempts reversing it. With the plugin the model avoided the
+violation in 6 of 6 haiku runs and 2 of 2 sonnet runs, citing the decision; with no context
+it violated 4 of 6; with the wiki merely present on disk it violated 6 of 6; with a CLAUDE.md
+telling it to read the wiki, 4 of 6. A two-session run shows a reason recorded in one session
+reaching the next and shaping its reversal record. Runners under `scripts/experiments/`.
+
 ### Headless probes
 
 `scripts/probes.sh subagent|bigreason|quickstart|all` runs real `claude -p` sessions against
