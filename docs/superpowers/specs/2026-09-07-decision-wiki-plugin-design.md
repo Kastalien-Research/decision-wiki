@@ -1,7 +1,7 @@
 # decision-wiki: a Claude Code plugin for per-module decision context
 
 Date: 2026-09-07
-Status: approved design, pre-implementation
+Status: approved design; amended 2026-09-08 after five parallel implementation runs (see Amendments)
 
 ## Problem
 
@@ -271,3 +271,85 @@ messages (unknown module name pattern, empty globs, budget out of range).
   opt-in `userConfig` flag over the same `check` core.
 - MCP tool surface (`decide`, `lookup`, `curate`) over the same core.
 - `init` auto-suggesting modules from repo layout beyond what the skill does interactively.
+
+
+## Amendments from the implementation runs (2026-09-08)
+
+Five independent implementations were built from this spec, graded by a hard grader
+(`grading/grade.ts`), and reviewed. These amendments record what the runs established. Where an
+amendment contradicts text above, the amendment wins.
+
+### Hook contracts, verified
+- Exec-form hook commands are `"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/src/cli.ts", "hook", "<event>"]`.
+  The array-valued `command` written above is not a documented shape; `claude plugin validate`
+  rejects it and the entry is ignored at runtime. All five implementers found this independently.
+- Stop blocks with top-level `{"decision": "block", "reason": "..."}`. The docs call this the
+  current format for Stop. Two implementers confirmed it in headless live sessions; the block
+  reason reached the model.
+- PreToolUse deny and SessionStart context use `hookSpecificOutput` as written above.
+- `claude plugin validate .` validates only the marketplace manifest when
+  `.claude-plugin/marketplace.json` exists. Validate the plugin manifest explicitly:
+  `claude plugin validate .claude-plugin/plugin.json`.
+
+### Stop gate and CI check: no timestamps
+"Created after startedAt" is withdrawn. Every candidate implemented it with file mtime or
+birthtime, which git checkout, pull, stash, and rebase refresh on existing records; one
+candidate also truncated timestamps to seconds and compared with `>=`, so a record written in
+the same second as the first touch satisfied the gate. Replacement rule:
+
+- The session state file carries `knownIds`, a snapshot of ledger ids taken when the state file
+  is created. A record is new this session iff its id is not in `knownIds`, or its `session`
+  frontmatter equals the session id.
+- SessionStart creates the state file when the repo has a config. PreToolUse and Stop create it
+  lazily if it is missing. Without this, a decision recorded before the first edit (plan-first
+  sessions) did not count and Stop blocked spuriously.
+
+### Coverage is per module; the one-shot is per module set
+"Any decision file added" is withdrawn as too weak: it let a decision for an unrelated module
+satisfy the gate. Replacement rule, applied identically by Stop and `check`:
+
+- A gated module is *uncovered* when it has a touched (or changed) file and no new decision whose
+  `modules` includes it or `*`.
+- Stop blocks iff the uncovered set is non-empty and is not a subset of `stopBlockedFor`
+  (a string array replacing the boolean `stopBlocked`). On block, `stopBlockedFor` becomes the
+  union. Touching a second gated module after a block therefore blocks again, once.
+- The block reason lists each uncovered module with its touched files and the exact
+  `/decision-wiki:decide --module <m>` invocation.
+
+### State writes are atomic and merged
+Claude Code runs PreToolUse hooks concurrently for parallel tool calls. With plain overwrite, six
+concurrent hooks lost four of six touched files in the grader. State is written to a temp file
+and renamed over the target, and before writing the current file is re-read and its
+`surfaced`, `touched`, and `stopBlockedFor` arrays unioned with the in-memory copy.
+
+### Pages: nothing outside a generated block is ever dropped
+`generate` replaces only the text between each BEGIN/END marker pair and the frontmatter hashes.
+Prose between or after blocks is preserved verbatim and is not a lint error. One candidate
+silently dropped it; another made it a lint error. Neither is acceptable for a wiki the model
+curates.
+
+### CLI
+- `decide` rejects a module name not in config (exit 1). One candidate warned and proceeded,
+  producing an unmapped record from a typo.
+- `decide --session <id>` with no `--module` infers modules from the session's touched files;
+  with nothing inferable it is a usage error. Without `--session`, `--module` is required.
+- Hooks with no `session_id` act statelessly: allow, no state written.
+- Every lint error names its remedy.
+- Timestamps are ISO with millisecond precision.
+
+### Live test recipe
+`npm run test:live` (`scripts/live-demo.sh`) creates a temp repo with one gated module, runs
+`claude -p --model haiku --plugin-dir <plugin> --permission-mode acceptEdits` with an edit
+prompt, and asserts the state file shows the module surfaced, the file touched, and the module in
+`stopBlockedFor`. It costs a model call and is not part of `npm test`. Two candidates ran this
+by hand; it is the only proof that Claude Code loads the hooks and delivers the deny reason.
+
+### State file shape (amended)
+```json
+{ "startedAt": "2026-09-08T00:55:40.891Z", "knownIds": ["D-0001"], "surfaced": ["core"], "touched": ["src/cli.ts"], "stopBlockedFor": [] }
+```
+
+### Known weakness kept
+The gate can be satisfied by a low-effort decision record. Nothing mechanical distinguishes a
+real rationale from a placeholder; that is the contradiction-detection agent hook's job (Future
+work) and is out of scope for v1.
