@@ -225,11 +225,19 @@ export function writeDecision(repo: Repo, input: NewDecision, now: Date): Decisi
   }
   if (input.statement.trim() === '') throw new LedgerError('statement is required');
   if (input.rationale.trim() === '') throw new LedgerError('rationale is required');
+  for (const [label, text] of Object.entries({
+    statement: input.statement,
+    rationale: input.rationale,
+    alternatives: input.alternatives ?? '',
+    evidence: input.evidence ?? '',
+    reversal: input.reversal ?? '',
+  })) {
+    validateSectionText(label, text);
+  }
 
-  const id = allocateId(ledger);
   const date = now.toISOString();
   const draft = {
-    id,
+    id: allocateId(ledger),
     date,
     modules: [...input.modules],
     supersedes: input.supersedes,
@@ -244,15 +252,54 @@ export function writeDecision(repo: Repo, input: NewDecision, now: Date): Decisi
       'Reversal conditions': (input.reversal ?? '').trim(),
     },
   };
-  const raw = formatRecord(draft);
-  const rel = `${repo.config.paths.decisionsDir}/${recordFileName(id)}`;
-  const abs = join(repo.decisionsDir, recordFileName(id));
-  if (existsSync(abs)) throw new LedgerError(`${rel} already exists`);
   mkdirSync(repo.decisionsDir, { recursive: true });
-  writeFileSync(abs, raw);
-  const rec = parseRecord(raw, rel);
-  updateIndex(repo, loadLedger(repo));
-  return rec;
+  // Exclusive create: two concurrent decide calls that computed the same next id cannot both
+  // win; the loser moves to the next id. Ids are re-derived from the directory listing, not the
+  // parsed ledger, so an unparseable record still reserves its number.
+  let id = allocateId(ledger);
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const raw = formatRecord({ ...draft, id });
+    const rel = `${repo.config.paths.decisionsDir}/${recordFileName(id)}`;
+    const abs = join(repo.decisionsDir, recordFileName(id));
+    try {
+      writeFileSync(abs, raw, { flag: 'wx' });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') {
+        id = nextIdAfter(id, ledgerIds(repo));
+        continue;
+      }
+      throw e;
+    }
+    const rec = parseRecord(raw, rel);
+    updateIndex(repo, loadLedger(repo));
+    return rec;
+  }
+  throw new LedgerError('could not allocate a decision id after 50 attempts');
+}
+
+function nextIdAfter(id: string, taken: string[]): string {
+  let n = Number(id.slice(2));
+  for (const t of taken) n = Math.max(n, Number(t.slice(2)));
+  return `D-${String(n + 1).padStart(4, '0')}`;
+}
+
+const MARKER_RE = /<!--\s*(BEGIN|END) GENERATED/;
+
+/**
+ * Section text is embedded in a markdown record whose sections are split on `## ` headings and
+ * rendered into pages whose generated blocks are delimited by marker comments. A heading line
+ * or marker text inside a flag would silently re-section the record or truncate a block, so
+ * they are rejected with a remedy rather than escaped.
+ */
+export function validateSectionText(label: string, text: string): void {
+  const lines = text.split('\n');
+  const heading = lines.find((l) => /^\s{0,3}#{1,6}\s/.test(l));
+  if (heading !== undefined) {
+    throw new LedgerError(`--${label}: a line starting with "#" would be read as a section heading (${JSON.stringify(heading.trim().slice(0, 40))}); rephrase it or indent it as a list item`);
+  }
+  if (MARKER_RE.test(text)) {
+    throw new LedgerError(`--${label}: generated-marker text (<!-- BEGIN/END GENERATED -->) is not allowed inside a record; describe it in words`);
+  }
 }
 
 const RECORD_FILE_RE = /^D-\d{4}\.md$/;
