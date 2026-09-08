@@ -13,7 +13,7 @@ Bootstrap the decision ledger and wiki for this repository, then map its modules
 1. Run the initializer from the repository root:
 
    ```bash
-   node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" init
+   node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" -C "${CLAUDE_PROJECT_DIR}" init
    ```
 
    It writes `.claude/decision-wiki.json` with one `placeholder` module, `docs/wiki/index.md`,
@@ -38,8 +38,8 @@ Bootstrap the decision ledger and wiki for this repository, then map its modules
 
    ```bash
    trash docs/wiki/placeholder.md 2>/dev/null || rm docs/wiki/placeholder.md
-   node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" generate
-   node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" lint
+   node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" -C "${CLAUDE_PROJECT_DIR}" generate
+   node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" -C "${CLAUDE_PROJECT_DIR}" lint
    ```
 
    Lint must report zero errors. A `gated-empty` warning is expected until the first decision

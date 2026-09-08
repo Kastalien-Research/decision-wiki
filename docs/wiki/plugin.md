@@ -3,10 +3,10 @@ module: plugin
 globs: [.claude-plugin/**, hooks/**, skills/**, bin/**]
 gate: false
 generated_hashes:
-  decisions: c8c9d2520a02f131
-  edges: 589e8622e3b2914c
+  decisions: 3cfdf386fcbb64f1
+  edges: 6fd0d1aab97601ea
   global: 5393b6777e1ec8d6
-generated_at: 2026-09-08T00:42:39.886Z
+generated_at: 2026-09-08T03:57:08.124Z
 ---
 # plugin
 
@@ -29,12 +29,25 @@ _Date: 2026-09-08T00:42:39Z · Modules: plugin, core_
 **Evidence:** https://code.claude.com/docs/en/hooks#exec-form-and-shell-form (fetched 2026-09-07); claude plugin validate . exits 0 with hooks/hooks.json in this form; test/hooks.test.ts spawns the same argv the hook uses.
 
 **Reversal conditions:** The hooks schema documents an array-valued command as current and plugin validate accepts it.
+
+### [D-0008] The CLI takes a global -C <dir> and every skill passes -C "${CLAUDE_PROJECT_DIR}"
+
+_Date: 2026-09-08T03:57:08.121Z · Modules: core, plugin_
+
+**Rationale:** Hooks receive the repo path explicitly in their stdin cwd, but the skills' CLI calls trusted the Bash tool's working directory. In one headless session a decide call ran with cwd in a different repository and appended D-0008/D-0009 to that repository's ledger. Passing the project dir explicitly removes the dependency on shell state.
+
+**Alternatives:** Resolve the repo from CLAUDE_PROJECT_DIR inside the CLI automatically (implicit, surprising for direct shell use); refuse to run when cwd is not inside a repo with a config (does not fix the wrong-repo case).
+
+**Evidence:** test/cli-cwd.test.ts; grader check H12; reproduced once in three headless runs on 2026-09-08.
+
+**Reversal conditions:** If Claude Code guarantees the Bash tool cwd equals the project dir in all session kinds, including nested and headless ones, the flag can become optional in the skills.
 <!-- END GENERATED: decisions -->
 
 <!-- BEGIN GENERATED: edges -->
 ## Edges
 
 - [D-0001] shared with [[core]]
+- [D-0008] shared with [[core]]
 <!-- END GENERATED: edges -->
 
 <!-- BEGIN GENERATED: global -->

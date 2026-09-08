@@ -16,18 +16,29 @@ runtime dependencies, `node --test`.
 
 ## Install
 
-From this repository, as a local marketplace:
+User level is the default: install once and every repository gets the hooks. They are inert in
+a repository with no `.claude/decision-wiki.json` (SessionStart emits nothing, PreToolUse
+allows), so a global install costs nothing until a repo opts in with `init`.
 
 ```bash
 claude plugin marketplace add /path/to/decision-wiki
-claude plugin install decision-wiki@decision-wiki-local
+claude plugin install decision-wiki@decision-wiki-local          # --scope user is the default
 ```
 
-Or for development, load it directly:
+Repository level is optional, for a team that wants the plugin pinned to one project:
+
+```bash
+claude plugin install decision-wiki@decision-wiki-local --scope project
+```
+
+For development, load a checkout directly without installing:
 
 ```bash
 claude --plugin-dir /path/to/decision-wiki
 ```
+
+A path marketplace copies the plugin into `~/.claude/plugins/cache/`, so after changing this
+repository run `claude plugin update decision-wiki` to refresh the installed copy.
 
 Then in the target repository run `/decision-wiki:init` (or `decision-wiki init`).
 
@@ -35,6 +46,11 @@ Then in the target repository run `/decision-wiki:init` (or `decision-wiki init`
 
 `bin/decision-wiki` is a shell shim for `node src/cli.ts`. Exit codes: 0 ok, 1 command
 failure, 2 usage error.
+
+Global option `-C <dir>` (before the command) runs as if started in `<dir>`. The skills always
+pass `-C "${CLAUDE_PROJECT_DIR}"` so a record lands in the project even when the shell's working
+directory is elsewhere; in one headless session a `decide` call ran with its cwd in a different
+repository and appended to that repository's ledger.
 
 | Command | What it does |
 |---|---|

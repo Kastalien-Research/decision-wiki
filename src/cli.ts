@@ -32,7 +32,11 @@ commands:
   lint [--strict]               check ledger and wiki; exit 1 on errors (warnings too under --strict)
   check <base> <head>           exit 1 when a gated module changed in base..head with no record added
   hook <session-start|pre-tool-use|stop>
-                                run a hook handler over JSON on stdin`;
+                                run a hook handler over JSON on stdin
+
+global options (before the command):
+  -C <dir>                      run as if started in <dir>; skills pass "\${CLAUDE_PROJECT_DIR}" so
+                                records land in the project even when the shell's cwd differs`;
 
 class UsageError extends Error {}
 
@@ -172,6 +176,16 @@ function cmdHook(argv: string[]): number {
 }
 
 function main(argv: string[]): number {
+  if (argv[0] === '-C' || argv[0] === '--cwd') {
+    const dir = argv[1];
+    if (!dir) throw new UsageError('-C requires a directory');
+    try {
+      process.chdir(dir);
+    } catch {
+      throw new UsageError(`-C: cannot change to directory "${dir}"`);
+    }
+    argv = argv.slice(2);
+  }
   const [command, ...rest] = argv;
   switch (command) {
     case 'init':

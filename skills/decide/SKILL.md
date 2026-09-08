@@ -38,7 +38,7 @@ recording a contradictory sibling.
 Long text is easier to pass from files. Write each long field to a temp file and use `@path`:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" decide \
+node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" -C "${CLAUDE_PROJECT_DIR}" decide \
   --statement "..." \
   --rationale @/tmp/rationale.md \
   --alternatives @/tmp/alternatives.md \
@@ -62,5 +62,5 @@ Read the regenerated page for the primary module and show the new entry to the u
 sed -n '1,80p' docs/wiki/<module>.md
 ```
 
-Then run `node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" lint` and fix anything it reports. If the
+Then run `node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" -C "${CLAUDE_PROJECT_DIR}" lint` and fix anything it reports. If the
 module's curated preamble now reads as stale, offer `/decision-wiki:curate <module>`.

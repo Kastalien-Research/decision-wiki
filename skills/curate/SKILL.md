@@ -36,10 +36,10 @@ Replace only the preamble (keep the frontmatter and every generated block byte-f
 ## Verify
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" lint --strict
+node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" -C "${CLAUDE_PROJECT_DIR}" lint --strict
 ```
 
 Fix every error and every warning that lint attributes to this page. If lint reports a
 `block-hash` error, a generated block was touched; run
-`node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" generate` to restore it and re-apply only the
+`node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" -C "${CLAUDE_PROJECT_DIR}" generate` to restore it and re-apply only the
 preamble change. Show the final preamble to the user.

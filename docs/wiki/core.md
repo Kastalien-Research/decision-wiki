@@ -3,10 +3,10 @@ module: core
 globs: [src/**]
 gate: true
 generated_hashes:
-  decisions: c61a18670dc3e086
-  edges: a11d63d14e56f48f
+  decisions: aa8caf5206e34630
+  edges: 7bd0dfb48aa40797
   global: 5393b6777e1ec8d6
-generated_at: 2026-09-08T01:10:25.582Z
+generated_at: 2026-09-08T03:57:08.124Z
 ---
 # core
 
@@ -121,12 +121,25 @@ _Date: 2026-09-08T01:10:25.579Z · Modules: core_
 **Evidence:** test/render.test.ts "generate preserves prose between and after generated blocks, and foreign frontmatter keys (H5)" strips blocks and owned keys from before and after and asserts byte equality, and asserts lint --strict is clean; "generate appends a missing block at the end of the page (H5)".
 
 **Reversal conditions:** Pages become fully generated artifacts with the curated text moved into the ledger or a sidecar file, at which point the whole page can be owned by the generator.
+
+### [D-0008] The CLI takes a global -C <dir> and every skill passes -C "${CLAUDE_PROJECT_DIR}"
+
+_Date: 2026-09-08T03:57:08.121Z · Modules: core, plugin_
+
+**Rationale:** Hooks receive the repo path explicitly in their stdin cwd, but the skills' CLI calls trusted the Bash tool's working directory. In one headless session a decide call ran with cwd in a different repository and appended D-0008/D-0009 to that repository's ledger. Passing the project dir explicitly removes the dependency on shell state.
+
+**Alternatives:** Resolve the repo from CLAUDE_PROJECT_DIR inside the CLI automatically (implicit, surprising for direct shell use); refuse to run when cwd is not inside a repo with a config (does not fix the wrong-repo case).
+
+**Evidence:** test/cli-cwd.test.ts; grader check H12; reproduced once in three headless runs on 2026-09-08.
+
+**Reversal conditions:** If Claude Code guarantees the Bash tool cwd equals the project dir in all session kinds, including nested and headless ones, the flag can become optional in the skills.
 <!-- END GENERATED: decisions -->
 
 <!-- BEGIN GENERATED: edges -->
 ## Edges
 
 - [D-0001] shared with [[plugin]]
+- [D-0008] shared with [[plugin]]
 <!-- END GENERATED: edges -->
 
 <!-- BEGIN GENERATED: global -->
