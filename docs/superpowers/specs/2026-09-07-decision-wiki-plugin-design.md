@@ -95,7 +95,7 @@ date: 2026-09-07T22:10:00Z
 modules: [core]
 supersedes: D-0001
 provisional: false
-session: ccc622f8-b6c5-4f6d-81e0-068b1076531e
+session: 0f3c2a1e-7b6d-4e5f-9a8b-1c2d3e4f5a6b
 files: [src/core/ledger.ts, src/cli.ts]
 ---
 ## Statement

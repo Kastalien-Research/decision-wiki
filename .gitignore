@@ -1,2 +1,6 @@
 .claude/state/
 node_modules/
+
+# Internal process artifacts: tournament score reports and session logs (kept locally, not shipped)
+grading/reports/
+docs/superpowers/handoff/
