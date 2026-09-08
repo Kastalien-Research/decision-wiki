@@ -17,7 +17,8 @@ import { init, InitError } from './core/init.ts';
 import { LedgerError, writeDecision } from './core/ledger.ts';
 import { formatFinding, lint } from './core/lint.ts';
 import { generate } from './core/render.ts';
-import { loadState } from './core/state.ts';
+import { modulesForPaths } from './core/modules.ts';
+import { readState } from './core/state.ts';
 
 const USAGE = `usage: decision-wiki <command> [options]
 
@@ -25,7 +26,8 @@ commands:
   init                          write config, wiki skeleton, ledger dir, gitignore entry
   decide --statement S --rationale R [--alternatives A] [--evidence E] [--reversal V]
          [--module m]... [--supersedes D-NNNN] [--provisional] [--session id]
-                                append a decision record and regenerate (text flags accept @path)
+                                append a decision record and regenerate (text flags accept @path;
+                                with --session and no --module, modules are inferred from touched files)
   generate                      render wiki pages and index from the ledger (idempotent)
   lint [--strict]               check ledger and wiki; exit 1 on errors (warnings too under --strict)
   check <base> <head>           exit 1 when a gated module changed in base..head with no record added
@@ -81,13 +83,18 @@ function cmdDecide(argv: string[]): number {
   const rationale = readTextFlag(values.rationale);
   if (!statement || statement.trim() === '') throw new UsageError('--statement is required');
   if (!rationale || rationale.trim() === '') throw new UsageError('--rationale is required');
-  const modules = values.module ?? [];
-  if (modules.length === 0) throw new UsageError('at least one --module is required ("*" for global)');
-
   const repo = repoFromCwd();
   let files: string[] = [];
   if (values.session) {
-    files = loadState(repo, values.session, new Date()).touched;
+    files = readState(repo, values.session, new Date())?.touched ?? [];
+  }
+  let modules = values.module ?? [];
+  if (modules.length === 0) {
+    if (!values.session) throw new UsageError('at least one --module is required ("*" for global) unless --session is given');
+    modules = modulesForPaths(repo, files);
+    if (modules.length === 0) {
+      throw new UsageError(`--module is required: session ${values.session} touched no file in a configured module, so none can be inferred`);
+    }
   }
   const rec = writeDecision(
     repo,

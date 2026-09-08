@@ -80,7 +80,7 @@ describe('ledger', () => {
     const now = new Date('2026-09-07T23:00:00Z');
     const rec = writeDecision(t.repo, { statement: 'Use X', rationale: 'Because', modules: ['core'], files: ['src/core/a.ts'] }, now);
     assert.equal(rec.id, 'D-0009');
-    assert.equal(rec.date, '2026-09-07T23:00:00Z');
+    assert.equal(rec.date, '2026-09-07T23:00:00.000Z');
     const raw = readFileSync(join(t.root, 'decisions', 'D-0009.md'), 'utf8');
     assert.equal(readIndex(t.repo)['D-0009'], contentHash(raw));
     assert.match(raw, /files: \[src\/core\/a\.ts\]/);

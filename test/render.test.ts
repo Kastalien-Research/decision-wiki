@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { contentHash, loadLedger } from '../src/core/ledger.ts';
+import { lint } from '../src/core/lint.ts';
 import { generate, parsePage, renderInjection, renderModulePage } from '../src/core/render.ts';
 import { addRecord, makeRepo } from './helpers.ts';
 import type { TempRepo } from './helpers.ts';
@@ -62,11 +63,47 @@ describe('render', () => {
     assert.match(after, /generated_at: 2026-09-08T00:00:00.000Z/);
   });
 
+  it('generate preserves prose between and after generated blocks, and foreign frontmatter keys (H5)', () => {
+    const corePath = join(t.root, 'docs', 'wiki', 'core.md');
+    const original = readFileSync(corePath, 'utf8');
+    const withProse = original
+      .replace('---\nmodule: core', '---\nowner: platform-team\nmodule: core')
+      .replace('<!-- END GENERATED: decisions -->\n', '<!-- END GENERATED: decisions -->\n\nBetween-block commentary on [D-0003].\n')
+      .concat('\nTrailing notes after the last block; see [[cli]].\n');
+    writeFileSync(corePath, withProse);
+    assert.deepEqual(generate(t.repo, NOW), [], 'prose alone does not trigger a rewrite');
+    assert.equal(readFileSync(corePath, 'utf8'), withProse);
+    assert.deepEqual(lint(t.repo, true).findings, [], 'prose outside blocks is not a lint finding');
+
+    addRecord(t, { id: 'D-0006', modules: ['core'], statement: 'Yet another' });
+    generate(t.repo, new Date('2026-09-09T00:00:00Z'));
+    const after = readFileSync(corePath, 'utf8');
+    assert.match(after, /^owner: platform-team$/m);
+    assert.match(after, /<!-- END GENERATED: decisions -->\n\nBetween-block commentary on \[D-0003\]\.\n/);
+    assert.match(after, /\nTrailing notes after the last block; see \[\[cli\]\]\.\n$/);
+    assert.match(after, /\[D-0006\] Yet another/);
+    const stripBlocks = (s: string) => s.replace(/<!-- BEGIN GENERATED: ([a-z]+) -->\n[\s\S]*?\n<!-- END GENERATED: \1 -->/g, '<BLOCK>').replace(/^generated_hashes:\n(?: {2}.*\n)+/m, '').replace(/^generated_at: .*\n/m, '');
+    assert.equal(stripBlocks(after), stripBlocks(withProse), 'every byte outside blocks and owned frontmatter keys is unchanged');
+    assert.deepEqual(lint(t.repo, true).findings, []);
+  });
+
+  it('generate appends a missing block at the end of the page (H5)', () => {
+    const corePath = join(t.root, 'docs', 'wiki', 'core.md');
+    const text = readFileSync(corePath, 'utf8');
+    const without = text.replace(/\n<!-- BEGIN GENERATED: global -->\n[\s\S]*?\n<!-- END GENERATED: global -->\n/, '\n');
+    writeFileSync(corePath, without);
+    assert.deepEqual(generate(t.repo, NOW), ['docs/wiki/core.md']);
+    const after = readFileSync(corePath, 'utf8');
+    assert.match(after, /<!-- END GENERATED: global -->\n$/);
+    assert.match(after, /Trailing notes after the last block/);
+    assert.deepEqual(lint(t.repo, true).findings, []);
+  });
+
   it('index page has one row per module and counts', () => {
     const index = readFileSync(join(t.root, 'docs', 'wiki', 'index.md'), 'utf8');
-    assert.match(index, /\| \[\[core\]\] \| yes \| 3 \| `src\/core\/\*\*` \| core logic \|/);
+    assert.match(index, /\| \[\[core\]\] \| yes \| 4 \| `src\/core\/\*\*` \| core logic \|/);
     assert.match(index, /\| \[\[cli\]\] \| no \| 1 \| `src\/cli\.ts`, `bin\/\*\*` \| entrypoint \|/);
-    assert.match(index, /Global decisions: 1\. Decisions mapped to no configured module: 0\. Total records: 5\./);
+    assert.match(index, /Global decisions: 1\. Decisions mapped to no configured module: 0\. Total records: 6\./);
   });
 
   it('injection uses the whole page when small and blocks plus pointer when large', () => {

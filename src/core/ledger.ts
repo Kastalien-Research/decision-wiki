@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Repo } from './config.ts';
 import { MODULE_NAME_PATTERN } from './config.ts';
@@ -227,7 +227,7 @@ export function writeDecision(repo: Repo, input: NewDecision, now: Date): Decisi
   if (input.rationale.trim() === '') throw new LedgerError('rationale is required');
 
   const id = allocateId(ledger);
-  const date = now.toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const date = now.toISOString();
   const draft = {
     id,
     date,
@@ -255,22 +255,22 @@ export function writeDecision(repo: Repo, input: NewDecision, now: Date): Decisi
   return rec;
 }
 
-/** Records whose file was created at or after `since`, or which carry the given session id. */
-export function recordsSince(repo: Repo, since: Date, sessionId?: string): DecisionRecord[] {
-  let ledger: Ledger;
-  try {
-    ledger = loadLedger(repo);
-  } catch {
-    return [];
-  }
-  const cutoff = since.getTime();
-  return ledger.records.filter((r) => {
-    if (sessionId && r.session === sessionId) return true;
-    try {
-      const st = statSync(join(repo.root, r.path));
-      return Math.max(st.mtimeMs, st.birthtimeMs) >= cutoff;
-    } catch {
-      return false;
-    }
-  });
+const RECORD_FILE_RE = /^D-\d{4}\.md$/;
+
+/** Ids present in the ledger directory by file name, without parsing. Used for state snapshots. */
+export function ledgerIds(repo: Repo): string[] {
+  if (!existsSync(repo.decisionsDir)) return [];
+  return readdirSync(repo.decisionsDir)
+    .filter((n) => RECORD_FILE_RE.test(n))
+    .sort()
+    .map((n) => n.slice(0, -3));
+}
+
+/**
+ * Records that count as new for a session: id not in the session's knownIds snapshot, or
+ * `session` frontmatter equal to the session id. No file times are consulted.
+ */
+export function newRecords(ledger: Ledger, knownIds: Iterable<string>, sessionId?: string): DecisionRecord[] {
+  const known = new Set(knownIds);
+  return ledger.records.filter((r) => !known.has(r.id) || (sessionId !== undefined && r.session === sessionId));
 }

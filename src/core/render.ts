@@ -179,7 +179,8 @@ function assemblePage(
 
   let body = parsed ? parsed.body : defaultBody;
   for (const [name, inner] of Object.entries(blocks)) body = replaceBlock(body, name, inner);
-  const fm: Frontmatter = { ...staticFm, generated_hashes: newHashes, generated_at: generatedAt };
+  // Every existing frontmatter key survives; only the keys generate owns are rewritten.
+  const fm: Frontmatter = { ...(parsed ? parsed.frontmatter : {}), ...staticFm, generated_hashes: newHashes, generated_at: generatedAt };
   const text = formatFrontmatter(fm) + body;
   return { text, changed: existing !== text };
 }

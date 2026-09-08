@@ -83,11 +83,30 @@ describe('lint', () => {
       assert.ok(r.includes('error:cite-unknown'), r.join(','));
     }));
 
-  it('error: page exists for a module not in config', () =>
+  it('error: page exists for a module not in config, with the remedy named (H9)', () =>
     withRepo((t) => {
       t.write('docs/wiki/legacy.md', '---\nmodule: legacy\n---\nold page\n');
-      const r = rules(t);
-      assert.ok(r.includes('error:page-orphan'), r.join(','));
+      const r = lint(t.repo);
+      const orphan = r.findings.find((f) => f.rule === 'page-orphan');
+      assert.ok(orphan, r.findings.map((f) => f.rule).join(','));
+      assert.equal(orphan.message, 'page exists for module "legacy" which is not in config; remove docs/wiki/legacy.md or add module legacy to .claude/decision-wiki.json');
+    }));
+
+  it('every error and warning message says what to do (H9)', () =>
+    withRepo((t) => {
+      // Trip several rules at once and require an imperative remedy in each message.
+      setPreamble(t, 'core', 'See [[ghost]] and [D-0099]. <!-- BEGIN GENERATED: x -->\nWe decided this.\n');
+      addRecord(t, { id: 'D-0003', modules: ['removed-module'], supersedes: 'D-0042' });
+      unlinkSync(join(t.root, 'docs', 'wiki', 'cli.md'));
+      const p = join(t.root, 'decisions', 'D-0001.md');
+      writeFileSync(p, readFileSync(p, 'utf8').replace('Because.', 'Edited.'));
+      const findings = lint(t.repo).findings;
+      const seen = new Set(findings.map((f) => f.rule));
+      for (const rule of ['link-unknown', 'cite-unknown', 'marker-in-preamble', 'supersedes-unknown', 'unmapped-decision', 'page-missing', 'ledger-index', 'uncited-assertion']) {
+        assert.ok(seen.has(rule), `expected ${rule} in ${[...seen].join(',')}`);
+      }
+      const REMEDY = /\b(run generate|remove|add|fix|revert|record|set|cite|point|reword|move)\b/;
+      for (const f of findings) assert.match(f.message, REMEDY, `${f.rule}: ${f.message}`);
     }));
 
   it('error: module in config with no page', () =>

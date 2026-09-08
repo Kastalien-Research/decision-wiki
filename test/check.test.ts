@@ -2,13 +2,19 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { after, before, describe, it } from 'node:test';
 import { check, checkRange, formatCheck } from '../src/core/check.ts';
-import { makeRepo } from './helpers.ts';
+import { makeRepo, recordText } from './helpers.ts';
 import type { TempRepo } from './helpers.ts';
 
-describe('check', () => {
+const MODULES = {
+  core: { globs: ['src/core/**'], why: 'core logic', gate: true },
+  cli: { globs: ['src/cli.ts', 'bin/**'], why: 'entrypoint', gate: false },
+  hooks: { globs: ['hooks/**'], why: 'hook wiring', gate: true },
+};
+
+describe('check (per-module coverage)', () => {
   let t: TempRepo;
   before(() => {
-    t = makeRepo();
+    t = makeRepo(MODULES);
   });
   after(() => t.cleanup());
 
@@ -20,25 +26,44 @@ describe('check', () => {
     assert.match(formatCheck(r), /^ok: no gated module changed/);
   });
 
-  it('fails when a gated module changed with no record added', () => {
-    const r = check(t.repo, ['src/core/ledger.ts'], ['README.md']);
+  it('fails when a gated module changed with no record added, naming files and the decide invocation', () => {
+    const r = check(t.repo, ['src/core/ledger.ts', 'README.md'], []);
     assert.equal(r.ok, false);
-    assert.deepEqual(r.gatedChanged, ['core']);
-    assert.match(formatCheck(r), /^fail: gated module\(s\) core changed but no decision record was added/);
+    assert.deepEqual(r.uncovered, ['core']);
+    assert.deepEqual(r.uncoveredFiles, { core: ['src/core/ledger.ts'] });
+    const text = formatCheck(r);
+    assert.match(text, /^fail: gated module\(s\) core changed with no decision record mapped to them/);
+    assert.match(text, /- core: src\/core\/ledger\.ts/);
+    assert.match(text, /\/decision-wiki:decide --module core/);
   });
 
-  it('passes when a gated module changed and a record was added', () => {
-    const r = check(t.repo, ['src/core/ledger.ts', 'decisions/D-0004.md'], ['decisions/D-0004.md']);
-    assert.equal(r.ok, true);
-    assert.deepEqual(r.decisionsAdded, ['decisions/D-0004.md']);
+  it('passes when the added record maps to the changed module or to *', () => {
+    assert.equal(check(t.repo, ['src/core/ledger.ts'], [{ id: 'D-0004', modules: ['core'] }]).ok, true);
+    assert.equal(check(t.repo, ['src/core/ledger.ts'], [{ id: 'D-0004', modules: ['*'] }]).ok, true);
+    assert.match(formatCheck(check(t.repo, ['src/core/ledger.ts'], [{ id: 'D-0004', modules: ['core'] }])), /covered by D-0004/);
   });
 
-  it('ignores non-record files under the decisions dir and edits to the wiki', () => {
-    assert.equal(check(t.repo, ['src/core/a.ts'], ['decisions/.index.json']).ok, false);
+  it('a decision mapped to an unrelated module does not cover the change', () => {
+    const r = check(t.repo, ['src/core/ledger.ts'], [{ id: 'D-0004', modules: ['cli'] }]);
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.uncovered, ['core']);
+  });
+
+  it('coverage is per module: two gated modules need two mappings (or one record listing both)', () => {
+    const files = ['src/core/a.ts', 'hooks/hooks.json'];
+    const one = check(t.repo, files, [{ id: 'D-0004', modules: ['core'] }]);
+    assert.equal(one.ok, false);
+    assert.deepEqual(one.uncovered, ['hooks']);
+    assert.deepEqual(one.uncoveredFiles, { hooks: ['hooks/hooks.json'] });
+    assert.equal(check(t.repo, files, [{ id: 'D-0004', modules: ['core', 'hooks'] }]).ok, true);
+    assert.equal(check(t.repo, files, [{ id: 'D-0004', modules: ['core'] }, { id: 'D-0005', modules: ['hooks'] }]).ok, true);
+  });
+
+  it('edits to the wiki never count as a module change', () => {
     assert.equal(check(t.repo, ['docs/wiki/core.md'], []).ok, true);
   });
 
-  it('checkRange reads the git diff between two refs', () => {
+  it('checkRange reads the git diff and the added records at head', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: t.root, encoding: 'utf8' }).trim();
     git('init', '-q', '.');
     git('config', 'user.email', 'test@example.com');
@@ -51,12 +76,28 @@ describe('check', () => {
     git('commit', '-q', '-am', 'change core');
     const head1 = git('rev-parse', 'HEAD');
     assert.equal(checkRange(t.repo, base, head1).ok, false);
-    t.write('decisions/D-0001.md', '---\nid: D-0001\n---\n## Statement\ns\n## Rationale\nr\n');
+
+    // A record mapped to an unrelated module does not satisfy the range check.
+    t.write('decisions/D-0001.md', recordText({ id: 'D-0001', modules: ['cli'] }));
     git('add', '-A');
-    git('commit', '-q', '-m', 'record');
+    git('commit', '-q', '-m', 'unrelated record');
     const head2 = git('rev-parse', 'HEAD');
-    const r = checkRange(t.repo, base, head2);
+    const unrelated = checkRange(t.repo, base, head2);
+    assert.equal(unrelated.ok, false);
+    assert.deepEqual(unrelated.uncovered, ['core']);
+
+    t.write('decisions/D-0002.md', recordText({ id: 'D-0002', modules: ['core'] }));
+    git('add', '-A');
+    git('commit', '-q', '-m', 'core record');
+    const head3 = git('rev-parse', 'HEAD');
+    const r = checkRange(t.repo, base, head3);
     assert.equal(r.ok, true);
-    assert.deepEqual(r.decisionsAdded, ['decisions/D-0001.md']);
+    assert.deepEqual(
+      r.decisionsAdded.map((d) => d.id),
+      ['D-0001', 'D-0002'],
+    );
+    // The record is read from head, not the worktree: deleting it locally changes nothing.
+    t.write('decisions/D-0002.md', recordText({ id: 'D-0002', modules: ['cli'] }));
+    assert.equal(checkRange(t.repo, base, head3).ok, true);
   });
 });

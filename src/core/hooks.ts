@@ -2,14 +2,13 @@
 // JSON object to print (or null for "no output") plus any state to persist. The CLI owns
 // stdin/stdout/exit codes and the never-block-on-error guarantee.
 
-import { existsSync } from 'node:fs';
 import type { Repo } from './config.ts';
 import { findRepoRoot, loadRepoAt } from './config.ts';
-import { check } from './check.ts';
-import { loadLedger, recordsSince } from './ledger.ts';
+import { check, formatUncovered } from './check.ts';
+import { loadLedger, newRecords } from './ledger.ts';
 import { isSelfPath, modulesForPath, toRepoRelative } from './modules.ts';
 import { renderInjection } from './render.ts';
-import { loadState, newState, pruneState, saveState, statePath } from './state.ts';
+import { loadOrCreateState, newState, pruneState, readState, saveState } from './state.ts';
 import type { SessionState } from './state.ts';
 
 export interface HookInput {
@@ -46,7 +45,11 @@ export function moduleTable(repo: Repo): string {
   return ['| Module | Gate | Globs | Why |', '|---|---|---|---|', ...rows].join('\n');
 }
 
-export function sessionStart(repo: Repo, input: HookInput, now: Date): HookResult {
+/**
+ * SessionStart: prune stale state, create this session's state (knownIds snapshot) when
+ * absent, and emit the consult contract. Returns the state so the caller persists it.
+ */
+export function sessionStart(repo: Repo, input: HookInput, existing: SessionState | null, now: Date): HookResult {
   pruneState(repo, now);
   const context = [
     CONSULT_CONTRACT,
@@ -55,7 +58,7 @@ export function sessionStart(repo: Repo, input: HookInput, now: Date): HookResul
     '',
     moduleTable(repo),
   ].join('\n');
-  return { output: { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } } };
+  return { output: { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } }, state: existing ?? newState(repo, now) };
 }
 
 function filePathOf(input: HookInput): string | null {
@@ -95,16 +98,22 @@ export function preToolUse(repo: Repo, input: HookInput, state: SessionState, no
   };
 }
 
-export function stop(repo: Repo, input: HookInput, state: SessionState, now: Date): HookResult {
-  if (state.stopBlocked) return { output: null };
-  const since = new Date(state.startedAt);
-  const added = recordsSince(repo, Number.isNaN(since.getTime()) ? now : since, input.session_id).map((r) => r.path);
-  const result = check(repo, state.touched, added);
+/**
+ * Stop: per module, every gated module touched this session needs a new decision (id not in
+ * knownIds, or session equal to this one) whose modules include it or `*`. The block is a
+ * one-shot per module set: a module already in stopBlockedFor does not block again.
+ */
+export function stop(repo: Repo, input: HookInput, state: SessionState, sessionId: string | undefined): HookResult {
+  if (state.touched.length === 0) return { output: null };
+  const fresh = newRecords(loadLedger(repo), state.knownIds, sessionId).map((r) => ({ id: r.id, modules: r.modules }));
+  const result = check(repo, state.touched, fresh);
   if (result.ok) return { output: null };
-  state.stopBlocked = true;
+  if (result.uncovered.every((m) => state.stopBlockedFor.includes(m))) return { output: null };
+  for (const m of result.uncovered) if (!state.stopBlockedFor.includes(m)) state.stopBlockedFor.push(m);
   const reason =
-    `This session edited files in gated module(s) ${result.gatedChanged.join(', ')} but recorded no decision. ` +
-    'Record the decision(s) behind those changes with /decision-wiki:decide (statement, rationale, alternatives, evidence, reversal conditions, modules) before stopping. ' +
+    `This session edited files in gated module(s) ${result.uncovered.join(', ')} but recorded no decision mapped to them:\n` +
+    formatUncovered(result) +
+    '\nRecord the decision(s) behind those changes with /decision-wiki:decide (statement, rationale, alternatives, evidence, reversal conditions) before stopping. ' +
     'If the edits were genuinely mechanical, record that as the decision so the next session inherits it.';
   return { output: { decision: 'block', reason }, state };
 }
@@ -113,8 +122,9 @@ export type HookEvent = 'session-start' | 'pre-tool-use' | 'stop';
 
 /**
  * Dispatch one hook event. Loads the repo from the input cwd; a missing config is a
- * silent allow. Persists state when a handler returns it. Throws on internal errors;
- * the CLI converts those into allow + stderr + exit 0.
+ * silent allow. Without a session_id the hooks are stateless: nothing is read or written
+ * and every event allows. Throws on internal errors; the CLI converts those into
+ * allow + stderr + exit 0.
  */
 export function runHook(event: HookEvent, input: HookInput, now: Date = new Date()): HookOutput {
   const cwd = typeof input.cwd === 'string' && input.cwd !== '' ? input.cwd : process.cwd();
@@ -122,15 +132,15 @@ export function runHook(event: HookEvent, input: HookInput, now: Date = new Date
   const root = findRepoRoot(cwd);
   if (root === null) return null;
   const repo: Repo = loadRepoAt(root);
-  const sessionId = typeof input.session_id === 'string' && input.session_id !== '' ? input.session_id : 'unknown';
+  const sessionId = typeof input.session_id === 'string' && input.session_id !== '' ? input.session_id : undefined;
   if (event === 'session-start') {
-    // Persist startedAt so Stop can tell which records were created during this session.
-    if (!existsSync(statePath(repo, sessionId))) saveState(repo, sessionId, newState(now));
-    return sessionStart(repo, input, now).output;
+    const result = sessionStart(repo, input, sessionId === undefined ? null : readState(repo, sessionId, now), now);
+    if (sessionId !== undefined && result.state) saveState(repo, sessionId, result.state);
+    return result.output;
   }
-  const state = loadState(repo, sessionId, now);
-  const result = event === 'pre-tool-use' ? preToolUse(repo, input, state, now) : stop(repo, input, state, now);
+  if (sessionId === undefined) return null;
+  const state = loadOrCreateState(repo, sessionId, now);
+  const result = event === 'pre-tool-use' ? preToolUse(repo, input, state, now) : stop(repo, input, state, sessionId);
   if (result.state) saveState(repo, sessionId, result.state);
-  else if (event === 'pre-tool-use') saveState(repo, sessionId, state); // ensure startedAt is persisted on first touch
   return result.output;
 }
