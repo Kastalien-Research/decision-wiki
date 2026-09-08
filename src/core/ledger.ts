@@ -263,7 +263,7 @@ export function recordsSince(repo: Repo, since: Date, sessionId?: string): Decis
   } catch {
     return [];
   }
-  const cutoff = since.getTime() - 1000;
+  const cutoff = since.getTime();
   return ledger.records.filter((r) => {
     if (sessionId && r.session === sessionId) return true;
     try {
