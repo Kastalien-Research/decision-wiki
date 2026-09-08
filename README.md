@@ -304,6 +304,12 @@ show: whether a subagent's edit gets its own page and is gated by the parent's S
 an `injectionBytes`-sized deny reason reaches the model intact, and what `/decision-wiki:init`
 proposes for a fresh layout. Each costs a few cents on haiku; meant for a tmux pane, not CI.
 
+### Known gaps
+
+- Dotfiles are not matched by module globs: `src/**` does not cover `src/.env.ts`, because
+  `node:path` `matchesGlob` excludes dot segments by default and the plugin has no glob engine
+  of its own. Name such files explicitly in a module's globs if they need to be governed.
+
 ## Assumptions
 
 Where the spec was silent, these choices were made:

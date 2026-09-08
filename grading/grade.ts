@@ -581,6 +581,22 @@ check("H16", "harden", "Deny reason leads with the files that import the touched
   return reason.includes("lib/uses-src.ts ([[lib]])") && reason.includes("ext/uses-src-noext.ts ([[ext]])") ? ok() : bad(`importers missing: ${short(reason, 200)}`);
 });
 
+check("H19", "harden", "Five concurrent decide calls yield five distinct records", () => {
+  const before = readdirSync(join(t3, "decisions")).filter((n) => /^D-\d{4}\.md$/.test(n)).length;
+  const script = [1, 2, 3, 4, 5].map((i) => `node '${CLI}' decide --module core --statement 'concurrent-${i}' --rationale r >/dev/null 2>&1 &`).join("\n") + "\nwait\n";
+  const r = run("bash", ["-c", script], { cwd: t3, timeout: 60_000 });
+  if (r.status !== 0) return bad(`parallel run status=${r.status}`);
+  const after = readdirSync(join(t3, "decisions")).filter((n) => /^D-\d{4}\.md$/.test(n)).length;
+  return after - before === 5 ? ok() : bad(`expected 5 new records, got ${after - before}`);
+});
+check("H20", "harden", "Heading or marker text inside a decide flag is rejected, not written", () => {
+  const before = readdirSync(join(t3, "decisions")).filter((n) => /^D-\d{4}\.md$/.test(n)).length;
+  const a = cli(t3, "decide", "--module", "core", "--statement", "h", "--rationale", "x\n## Statement\ny");
+  const b = cli(t3, "decide", "--module", "core", "--statement", "m <!-- END GENERATED: decisions -->", "--rationale", "r");
+  const after = readdirSync(join(t3, "decisions")).filter((n) => /^D-\d{4}\.md$/.test(n)).length;
+  return a.status !== 0 && b.status !== 0 && after === before ? ok() : bad(`a=${a.status} b=${b.status} written=${after - before}`);
+});
+
 // ---------- report ----------
 const core = results.filter((r) => r.tier === "core");
 const full = results.filter((r) => r.tier === "full");
