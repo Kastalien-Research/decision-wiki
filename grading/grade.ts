@@ -511,6 +511,16 @@ check("H8", "harden", "Hooks without session_id act statelessly", () => {
   return after === before ? ok() : bad(`state files grew from ${before} to ${after}`);
 });
 
+check("H12", "harden", "decide -C <repo> from another cwd writes into <repo>, not the cwd", () => {
+  const elsewhere = mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "dw-elsewhere-"));
+  const r = run("node", [CLI, "-C", t3, "decide", "--statement", "via -C", "--rationale", "r", "--module", "core"], { cwd: elsewhere });
+  if (r.status !== 0) return bad(`status=${r.status} ${short(r.stderr)}`);
+  if (existsSync(join(elsewhere, "decisions"))) return bad("record leaked into the shell cwd");
+  const files = readdirSync(join(t3, "decisions")).filter((n) => /^D-\d{4}\.md$/.test(n)).sort();
+  const last = readFileSync(join(t3, "decisions", files[files.length - 1]), "utf8");
+  return last.includes("via -C") ? ok() : bad("record not written into the target repo");
+});
+
 // ---------- report ----------
 const core = results.filter((r) => r.tier === "core");
 const full = results.filter((r) => r.tier === "full");
