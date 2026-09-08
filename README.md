@@ -100,11 +100,22 @@ State lives in `<stateDir>/<session_id>.json`:
 {
   "startedAt": "2026-09-07T22:00:00.000Z",
   "knownIds": ["D-0001", "D-0002"],
-  "surfaced": ["core"],
+  "surfaced": ["core", "a8256c37/core"],
   "touched": ["src/cli.ts"],
   "stopBlockedFor": []
 }
 ```
+
+- `surfaced` is per context, not per session. Subagents share the parent's `session_id` but
+  have their own context, so a subagent's entries are keyed `<agent_id>/<module>` and the
+  parent's are the bare module name. Each context gets the page once; `touched`, `knownIds`,
+  and `stopBlockedFor` stay shared, so the parent's Stop gates a subagent's edits.
+- A rebuilt context forgets its pages: SessionStart with kind `compact` or `clear` empties
+  `surfaced` (keeping everything else), so the next edit in each module injects again.
+- Parallel first-touch edits in one turn run their hooks concurrently. The claim on `surfaced`
+  happens under the lock, so exactly one hook injects the page; the others are allowed and
+  recorded as touched. The hook cannot tell a concurrent sibling from the model's retry, and
+  the page reaches the model in the same turn either way.
 
 - `knownIds` is the set of ledger ids that existed when the state file was created. A record
   is **new this session** iff its id is not in `knownIds`, or its frontmatter `session` equals
@@ -123,9 +134,10 @@ State lives in `<stateDir>/<session_id>.json`:
   the same session cannot lose each other's updates.
 
 ```
-SessionStart (startup|resume|clear|fork)
+SessionStart (startup|resume|clear|compact|fork)
   no config            -> exit 0, no output
   config               -> create state if absent (knownIds = ledger ids now)
+                          compact|clear with existing state -> surfaced = [] (context was rebuilt)
                           prune state files older than 7 days
                           emit additionalContext: consult contract + module table
   no session_id        -> emit the context, write nothing
@@ -134,10 +146,12 @@ PreToolUse (Edit|Write|MultiEdit|NotebookEdit), path = tool_input.file_path | no
   under wiki/ledger/state dir   -> allow, no output
   matches no module             -> allow, no output
   every matched module surfaced -> allow, no output; append path to touched
-  any module unsurfaced         -> deny; reason = page(s) (whole page if <= pageWholesaleBytes,
+     (surfaced is checked per context: bare module for the parent, agent_id/module for a subagent)
+  any module unsurfaced         -> claim it under the lock
+     claimed something          -> deny; reason = page(s) (whole page if <= pageWholesaleBytes,
                                    else generated blocks + pointer), truncated to injectionBytes,
                                    ending "Retry the edit now; it will be allowed."
-                                   mark those modules surfaced
+     claimed nothing (a parallel hook won) -> allow, no output; append path to touched
   no session_id                 -> allow, no output, no state written
   internal error                -> allow, stderr line, exit 0
 
@@ -269,6 +283,14 @@ place it. It is deliberately not part of `npm test`.
 This repository dogfoods the plugin: `core` (`src/**`, gated) and `plugin` (manifest, hooks,
 skills, shim) are mapped in `.claude/decision-wiki.json`, and `decisions/` holds the decisions
 made while building it.
+
+### Headless probes
+
+`scripts/probes.sh subagent|bigreason|quickstart|all` runs real `claude -p` sessions against
+the installed plugin (no `--plugin-dir`) in temp repos and prints what the hooks and state
+show: whether a subagent's edit gets its own page and is gated by the parent's Stop, whether
+an `injectionBytes`-sized deny reason reaches the model intact, and what `/decision-wiki:init`
+proposes for a fresh layout. Each costs a few cents on haiku; meant for a tmux pane, not CI.
 
 ## Assumptions
 

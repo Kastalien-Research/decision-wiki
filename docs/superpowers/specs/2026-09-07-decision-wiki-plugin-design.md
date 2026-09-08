@@ -349,6 +349,24 @@ by hand; it is the only proof that Claude Code loads the hooks and delivers the 
 { "startedAt": "2026-09-08T00:55:40.891Z", "knownIds": ["D-0001"], "surfaced": ["core"], "touched": ["src/cli.ts"], "stopBlockedFor": [] }
 ```
 
+### Context identity (added 2026-09-08 after headless probes)
+Three facts about how Claude Code delivers context, each established by a headless probe
+(`scripts/probes.sh`), and the rule each one forces:
+
+- Subagent tool calls carry the parent's `session_id` plus an `agent_id`. A subagent's first
+  touch used to surface the module for the whole session, so the parent's context never got
+  the page. `surfaced` is now keyed per context (`agent_id/module` for subagents); `touched`,
+  `knownIds`, and `stopBlockedFor` stay shared so the parent's Stop gates subagent edits.
+- `compact` and `clear` rebuild the model's context and lose injected pages. SessionStart now
+  matches `compact` too, and on `compact` or `clear` it empties `surfaced` and keeps the rest.
+- Parallel tool calls in one turn run PreToolUse hooks concurrently, and the surfaced check was
+  outside the lock, so a fresh module could be denied up to three times with the full page each
+  time. The claim now happens under the lock: one hook injects, the rest are allowed and
+  touched. A one-line deny for the losers was considered and rejected because the hook cannot
+  distinguish a concurrent sibling from the model's retry without a timing heuristic.
+- An 8KB deny reason reaches the model intact (the model's verbatim copy matched 8081 of 8186
+  characters and paraphrased only the tail). The `injectionBytes` default stands.
+
 ### Known weakness kept
 The gate can be satisfied by a low-effort decision record. Nothing mechanical distinguishes a
 real rationale from a placeholder; that is the contradiction-detection agent hook's job (Future
