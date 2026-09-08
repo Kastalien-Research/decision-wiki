@@ -3,10 +3,10 @@ module: core
 globs: [src/**]
 gate: true
 generated_hashes:
-  decisions: aa8caf5206e34630
-  edges: 7bd0dfb48aa40797
+  decisions: ae0dcd9c35633ca2
+  edges: 75a9495fd54e4a11
   global: 5393b6777e1ec8d6
-generated_at: 2026-09-08T03:57:08.124Z
+generated_at: 2026-09-08T04:16:52.062Z
 ---
 # core
 
@@ -133,6 +133,18 @@ _Date: 2026-09-08T03:57:08.121Z · Modules: core, plugin_
 **Evidence:** test/cli-cwd.test.ts; grader check H12; reproduced once in three headless runs on 2026-09-08.
 
 **Reversal conditions:** If Claude Code guarantees the Bash tool cwd equals the project dir in all session kinds, including nested and headless ones, the flag can become optional in the skills.
+
+### [D-0009] Injected pages are tracked per context (bare module for the parent, agent_id/module for subagents), reset on compact/clear, and claimed under the lock so parallel first touches inject once
+
+_Date: 2026-09-08T04:16:52.059Z · Modules: core, plugin_
+
+**Rationale:** Headless probes showed three ways the model could lose or duplicate context: a subagent shares session_id, so its first touch surfaced the module for the parent that never saw the page; compact and clear rebuild context and drop injected pages while state still said surfaced; and parallel first-touch edits ran the surfaced check outside the lock, denying a fresh module up to three times with the full page each time. Per-context keys, a reset on rebuild, and a locked claim fix all three without changing what is gated: touched, knownIds, and stopBlockedFor stay shared so the parent's Stop still covers subagent edits.
+
+**Alternatives:** Deny parallel losers with a one-line reason: rejected because the hook cannot tell a concurrent sibling from the model's retry without a timing window, and a window would break immediate retries. Separate state file per agent: rejected because Stop fires for the parent and must see subagent touches. Reset on every SessionStart: rejected because resume and fork keep context.
+
+**Evidence:** scripts/probes.sh subagent and bigreason runs on 2026-09-08; test/hooks-context.test.ts; grader H13-H15 fail on 0.1.1 and pass on this build.
+
+**Reversal conditions:** Claude Code gives subagents their own session_id, or delivers a post-compaction signal with the surviving context, in which case the per-agent keys or the reset become unnecessary.
 <!-- END GENERATED: decisions -->
 
 <!-- BEGIN GENERATED: edges -->
@@ -140,6 +152,7 @@ _Date: 2026-09-08T03:57:08.121Z · Modules: core, plugin_
 
 - [D-0001] shared with [[plugin]]
 - [D-0008] shared with [[plugin]]
+- [D-0009] shared with [[plugin]]
 <!-- END GENERATED: edges -->
 
 <!-- BEGIN GENERATED: global -->
