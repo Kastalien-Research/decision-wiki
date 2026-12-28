@@ -5,7 +5,7 @@ import type { Repo } from './config.ts';
 export function toRepoRelative(repo: Repo, filePath: string, cwd?: string): string | null {
   const abs = isAbsolute(filePath) ? filePath : resolve(cwd ?? repo.root, filePath);
   const rel = relative(repo.root, abs);
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return null;
+  if (rel === '' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return null;
   return rel.split(sep).join('/');
 }
 

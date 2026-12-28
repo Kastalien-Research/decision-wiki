@@ -1,7 +1,13 @@
 # decision-wiki: a Claude Code plugin for per-module decision context
 
 Date: 2026-09-07
-Status: approved design; amended 2026-09-08 after five parallel implementation runs (see Amendments)
+Historical design, amended 2026-09-08.
+
+> **Superseded for first changes and testing on 2026-12-28.** The [current contract](../../../README.md#hooks)
+> and [D-0010](../../../decisions/D-0010.md) require complete per-agent delivery before edits or
+> deletions. The former byte budgets, immediate retry, permission on preflight failure,
+> and concurrent first-write exceptions below are historical. [Direct-use tests](../../../README.md#testing)
+> govern acceptance.
 
 ## Problem
 

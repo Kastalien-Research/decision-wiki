@@ -13,7 +13,6 @@ export interface ModuleConfig {
 export interface Config {
   version: 1;
   paths: { decisionsDir: string; wikiDir: string; stateDir: string };
-  budgets: { injectionBytes: number; pageWholesaleBytes: number };
   modules: Record<string, ModuleConfig>;
 }
 
@@ -31,11 +30,6 @@ export const DEFAULT_PATHS = {
   wikiDir: 'docs/wiki',
   stateDir: '.claude/state/decision-wiki',
 } as const;
-
-export const DEFAULT_BUDGETS = { injectionBytes: 8192, pageWholesaleBytes: 4096 } as const;
-
-const BUDGET_MIN = 256;
-const BUDGET_MAX = 65536;
 
 export class ConfigError extends Error {}
 
@@ -55,17 +49,6 @@ function relPath(name: string, value: unknown, fallback: string): string {
   return v;
 }
 
-function budget(name: string, value: unknown, fallback: number): number {
-  if (value === undefined) return fallback;
-  if (typeof value !== 'number' || !Number.isInteger(value)) {
-    throw new ConfigError(`budgets.${name} must be an integer`);
-  }
-  if (value < BUDGET_MIN || value > BUDGET_MAX) {
-    throw new ConfigError(`budgets.${name} out of range: expected ${BUDGET_MIN}..${BUDGET_MAX}, got ${value}`);
-  }
-  return value;
-}
-
 export function validateConfig(raw: unknown): Config {
   if (!isPlainObject(raw)) throw new ConfigError('config must be a JSON object');
   if (raw.version !== 1) throw new ConfigError(`unsupported config version: ${String(raw.version)} (expected 1)`);
@@ -78,16 +61,7 @@ export function validateConfig(raw: unknown): Config {
     stateDir: relPath('stateDir', rawPaths.stateDir, DEFAULT_PATHS.stateDir),
   };
 
-  const rawBudgets = raw.budgets === undefined ? {} : raw.budgets;
-  if (!isPlainObject(rawBudgets)) throw new ConfigError('budgets must be an object');
-  const budgets = {
-    injectionBytes: budget('injectionBytes', rawBudgets.injectionBytes, DEFAULT_BUDGETS.injectionBytes),
-    pageWholesaleBytes: budget('pageWholesaleBytes', rawBudgets.pageWholesaleBytes, DEFAULT_BUDGETS.pageWholesaleBytes),
-  };
-  if (budgets.pageWholesaleBytes > budgets.injectionBytes) {
-    throw new ConfigError('budgets.pageWholesaleBytes must not exceed budgets.injectionBytes');
-  }
-
+  // Older project configs may still contain budgets. No size setting can omit a governing record.
   if (!isPlainObject(raw.modules)) throw new ConfigError('modules must be an object');
   const modules: Record<string, ModuleConfig> = {};
   for (const [name, value] of Object.entries(raw.modules)) {
@@ -106,7 +80,7 @@ export function validateConfig(raw: unknown): Config {
     modules[name] = { globs: globs.map((g) => g.replace(/\\/g, '/')), why, gate };
   }
 
-  return { version: 1, paths, budgets, modules };
+  return { version: 1, paths, modules };
 }
 
 /** Walk up from `start` looking for the config file; returns the repo root or null. */

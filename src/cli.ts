@@ -12,6 +12,7 @@ import { checkRange, formatCheck } from './core/check.ts';
 import { ConfigError, loadRepo } from './core/config.ts';
 import type { Repo } from './core/config.ts';
 import { runHook } from './core/hooks.ts';
+import { deny } from './core/delivery.ts';
 import type { HookEvent, HookInput } from './core/hooks.ts';
 import { init, InitError } from './core/init.ts';
 import { LedgerError, writeDecision } from './core/ledger.ts';
@@ -31,7 +32,7 @@ commands:
   generate                      render wiki pages and index from the ledger (idempotent)
   lint [--strict]               check ledger and wiki; exit 1 on errors (warnings too under --strict)
   check <base> <head>           exit 1 when a gated module changed in base..head with no record added
-  hook <session-start|pre-tool-use|stop>
+  hook <session-start|pre-tool-use|post-tool-batch|pre-model-request|stop>
                                 run a hook handler over JSON on stdin
 
 global options (before the command):
@@ -40,7 +41,7 @@ global options (before the command):
 
 class UsageError extends Error {}
 
-const HOOK_EVENTS: HookEvent[] = ['session-start', 'pre-tool-use', 'stop'];
+const HOOK_EVENTS: HookEvent[] = ['session-start', 'pre-tool-use', 'post-tool-batch', 'pre-model-request', 'stop'];
 
 function out(line: string): void {
   process.stdout.write(line + '\n');
@@ -158,7 +159,7 @@ function readStdinJson(): HookInput {
   return parsed as HookInput;
 }
 
-/** Hooks never block on our own failure: any exception -> allow, one line to stderr, exit 0. */
+/** A failed preflight cannot authorize a change. Other lifecycle events remain best effort. */
 function cmdHook(argv: string[]): number {
   const event = argv[0] as HookEvent | undefined;
   if (!event || !HOOK_EVENTS.includes(event)) {
@@ -170,7 +171,9 @@ function cmdHook(argv: string[]): number {
     const output = runHook(event, input);
     if (output !== null) process.stdout.write(JSON.stringify(output));
   } catch (e) {
-    err(`decision-wiki: ${event} hook error, allowing: ${(e as Error).message}`);
+    const message = `decision-wiki: ${event} hook error: ${(e as Error).message}`;
+    if (event === 'pre-tool-use') process.stdout.write(JSON.stringify(deny(message)));
+    err(message);
   }
   return 0;
 }

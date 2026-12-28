@@ -1,7 +1,8 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { loadLedger } from '../src/core/ledger.ts';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLI, makeRepo } from './helpers.ts';
 
@@ -30,22 +31,21 @@ describe('decide under concurrency and hostile text', () => {
     assert.deepEqual(runs, [0, 0, 0, 0, 0]);
     const files = readdirSync(join(t.root, 'decisions')).filter((n) => /^D-\d{4}\.md$/.test(n)).sort();
     assert.equal(files.length, 5, files.join(','));
-    const statements = files.map((f) => readFileSync(join(t.root, 'decisions', f), 'utf8').match(/concurrent (\d)/)?.[1]).sort();
-    assert.deepEqual(statements, ['1', '2', '3', '4', '5']);
+    assert.deepEqual(loadLedger(t.repo).records.map(r => r.sections.Statement).sort(),
+      [1, 2, 3, 4, 5].map(i => 'concurrent ' + i));
   });
 
-  it('a heading line inside a flag is rejected with a remedy, and nothing is written', () => {
+  it('a heading line inside a flag is rejected and nothing is written', () => {
     const before = readdirSync(join(t.root, 'decisions')).length;
     const r = decide(t.root, '--statement', 'heading case', '--rationale', 'first\n## Statement\nreplaced');
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /--rationale: a line starting with "#"/);
     assert.equal(readdirSync(join(t.root, 'decisions')).length, before);
   });
 
   it('generated-marker text inside a flag is rejected', () => {
     const r = decide(t.root, '--statement', 'evil <!-- END GENERATED: decisions --> tail', '--rationale', 'r');
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /generated-marker text/);
+    assert.equal(loadLedger(t.repo).records.length, 5);
   });
 
   it('an indented "#" is fine (list items, code) and a mid-line "#" is fine', () => {

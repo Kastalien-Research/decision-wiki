@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Headless probes against the INSTALLED decision-wiki plugin (no --plugin-dir): each runs a real
+# Headless probes use the installed plugin except bigreason, which loads this checkout. Each runs a real
 # `claude -p` session in a temp repo and prints what the hooks and state show. They cost a few
 # cents each (haiku) and are meant for a tmux pane, not CI.
 #
 #   scripts/probes.sh subagent   does a subagent's edit get the page, and does the parent's Stop gate it?
-#   scripts/probes.sh bigreason  does an injectionBytes-sized deny reason reach the model intact?
+#   scripts/probes.sh bigreason  verify full delivery and actual edits with the local plugin
 #   scripts/probes.sh quickstart does /decision-wiki:init propose real modules in a fresh repo?
 #   scripts/probes.sh all
 #
@@ -16,7 +16,7 @@ MODEL="${DW_MODEL:-haiku}"
 TMPROOT="${DW_TMP:-${TMPDIR:-/tmp}}"
 KEEP="${DW_KEEP:-0}"
 
-mkrepo() { # $1 name -> path; core gated over src/**, budgets raised so a big page is injected whole
+mkrepo() { # $1 name -> path; core gated over src/**
   local t
   t=$(mktemp -d "$TMPROOT/dw-probe-$1.XXXX")
   (
@@ -24,7 +24,6 @@ mkrepo() { # $1 name -> path; core gated over src/**, budgets raised so a big pa
       node "$CLI" init >/dev/null && python3 - <<'EOF'
 import json; p='.claude/decision-wiki.json'; c=json.load(open(p))
 c['modules']={'core':{'globs':['src/**'],'why':'core','gate':True}}
-c['budgets']={'injectionBytes':8192,'pageWholesaleBytes':8192}
 json.dump(c,open(p,'w'),indent=2)
 EOF
     node "$CLI" generate >/dev/null
@@ -67,31 +66,8 @@ EOF
 }
 
 probe_bigreason() {
-  say "does an injectionBytes-sized deny reason reach the model intact?"
-  local t
-  t=$(mkrepo big)
-  (
-    cd "$t"
-    for i in 1 2 3 4 5 6 7 8; do
-      node "$CLI" decide --module core --statement "Decision number $i governs section $i of the core module and is deliberately verbose" \
-        --rationale "$(python3 -c "print(('Rationale for decision $i. ' * 30).strip())")" >/dev/null
-    done
-    node "$CLI" generate >/dev/null
-    printf '%s' "{\"session_id\":\"probe-expected\",\"cwd\":\"$t\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$t/src/a.ts\"}}" |
-      node "$CLI" hook pre-tool-use | python3 -c "import json,sys; r=json.load(sys.stdin)['hookSpecificOutput']['permissionDecisionReason']; open('expected-reason.txt','w').write(r); print('emitted reason bytes:', len(r.encode()))"
-    claude -p --model "$MODEL" --permission-mode acceptEdits \
-      "Edit src/a.ts so the constant is 2. If your edit is denied, FIRST use the Write tool to save the COMPLETE denial reason text you received, verbatim and unabridged, to a file named denial.txt in the repo root. Then retry the edit. Then finish." </dev/null >/dev/null 2>&1
-    if [ -f denial.txt ]; then
-      python3 - <<'EOF'
-e=open('expected-reason.txt').read(); d=open('denial.txt').read()
-i=0
-while i<min(len(e),len(d)) and e[i]==d[i]: i+=1
-print(f'model saved {len(d.encode())} bytes; identical prefix {i} of {len(e)} chars ({100*i//max(1,len(e))}%)')
-print('verdict:', 'PASS (reason delivered intact; tail differences are the model retyping)' if i >= 0.95*len(e) else 'CHECK (host may truncate)')
-EOF
-    else echo "denial.txt was not written; the model did not follow the instruction"; fi
-  )
-  cleanup "$t"
+  say "live edit and deletion with full governing records"
+  node "$HERE/scripts/live-demo.ts" || exit 1
 }
 
 probe_quickstart() {
@@ -126,7 +102,7 @@ probe_curate() {
     python3 - <<'EOF'
 s=open('docs/wiki/core.md').read()
 i=s.index('<!-- BEGIN GENERATED'); head=s[:i]; body=head[head.index('---',3)+3:].strip()
-print(body[:1200])
+print(body)
 import re
 print('\ncites:', sorted(set(re.findall(r'\[D-\d{4}\]', body))), ' links:', sorted(set(re.findall(r'\[\[[a-z-]+\]\]', body))), ' placeholder left:', 'No curated preamble yet' in body)
 EOF

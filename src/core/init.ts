@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { CONFIG_RELATIVE_PATH, DEFAULT_BUDGETS, DEFAULT_PATHS, loadRepoAt } from './config.ts';
+import { CONFIG_RELATIVE_PATH, DEFAULT_PATHS, loadRepoAt } from './config.ts';
 import { generate, SCHEMA_PAGE } from './render.ts';
 
 export const PLACEHOLDER_MODULE = 'placeholder';
@@ -84,7 +84,6 @@ export function init(root: string, now: Date = new Date()): string[] {
   const config = {
     version: 1,
     paths: { ...DEFAULT_PATHS },
-    budgets: { ...DEFAULT_BUDGETS },
     modules: {
       [PLACEHOLDER_MODULE]: {
         globs: ['src/**'],

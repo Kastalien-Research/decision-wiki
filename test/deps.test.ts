@@ -34,20 +34,18 @@ describe('importers of the touched file', () => {
     assert.deepEqual(imps.map((i) => i.file), ['src/report/b.ts']);
   });
 
-  it('formats one line with module links, or nothing', () => {
+  it('an empty set of importers adds no dependencies', () => {
     assert.equal(formatImporters('x.ts', []), '');
-    const line = formatImporters('src/core/util.ts', importersOf(t.repo, 'src/core/util.ts'));
-    assert.match(line, /^\*\*Imported by\*\* \(src\/core\/util\.ts is used here/);
-    assert.match(line, /src\/cli\.ts \(\[\[cli\]\]\), src\/core\/index\.ts \(\[\[core\]\]\), src\/report\/a\.ts \(\[\[cli\]\]\)/);
   });
 
-  it('the PreToolUse deny reason leads with the importers line', () => {
+  it('the first change supplies every mapped importer with its module', () => {
     seed(t, [{ id: 'D-0001', modules: ['core'] }]);
-    const input = { session_id: 'deps-1', cwd: t.root, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: join(t.root, 'src/core/util.ts') } };
+    const input = { session_id: 'deps-1', tool_use_id: 'call-1', cwd: t.root, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: join(t.root, 'src/core/util.ts') } };
     const r = spawnSync('node', [CLI, 'hook', 'pre-tool-use'], { cwd: t.root, input: JSON.stringify(input), encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason as string;
-    assert.match(reason, /^\*\*Imported by\*\*[^\n]*src\/cli\.ts \(\[\[cli\]\]\)/);
-    assert.match(reason, /# Decision context for module "core"/);
+    const delivered = [...reason.matchAll(/([\w./-]+) \(\[\[([\w-]+)\]\]\)/g)]
+      .map(([, file, module]) => ({ file, modules: [module] }));
+    assert.deepEqual(delivered, importersOf(t.repo, 'src/core/util.ts'));
   });
 });

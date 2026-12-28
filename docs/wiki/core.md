@@ -3,10 +3,10 @@ module: core
 globs: [src/**]
 gate: true
 generated_hashes:
-  decisions: ae0dcd9c35633ca2
-  edges: 75a9495fd54e4a11
+  decisions: 27029bcc0d6e0104
+  edges: ab4c84873ff3db90
   global: 5393b6777e1ec8d6
-generated_at: 2026-09-08T04:16:52.062Z
+generated_at: 2026-12-28T09:07:58.866Z
 ---
 # core
 
@@ -134,17 +134,21 @@ _Date: 2026-09-08T03:57:08.121Z · Modules: core, plugin_
 
 **Reversal conditions:** If Claude Code guarantees the Bash tool cwd equals the project dir in all session kinds, including nested and headless ones, the flag can become optional in the skills.
 
-### [D-0009] Injected pages are tracked per context (bare module for the parent, agent_id/module for subagents), reset on compact/clear, and claimed under the lock so parallel first touches inject once
+### [D-0010] Before its first edit or deletion in a module each session, each agent must receive every governing decision for that module with its entire rationale and all recorded reversal conditions in its own context. All parallel attempts wait for delivery.
 
-_Date: 2026-09-08T04:16:52.059Z · Modules: core, plugin_
+_Date: 2026-12-28T09:07:58.862Z · Modules: core, plugin · Supersedes: [D-0009]_
 
-**Rationale:** Headless probes showed three ways the model could lose or duplicate context: a subagent shares session_id, so its first touch surfaced the module for the parent that never saw the page; compact and clear rebuild context and drop injected pages while state still said surfaced; and parallel first-touch edits ran the surfaced check outside the lock, denying a fresh module up to three times with the full page each time. Per-context keys, a reset on rebuild, and a locked claim fix all three without changing what is gated: touched, knownIds, and stopBlockedFor stay shared so the parent's Stop still covers subagent edits.
+**Rationale:** The agent needs to understand why the code works this way and what would justify changing it before it acts. A correct edit can happen by accident even when a decision is missing. Preparing a preview, claiming a module, or pointing to a file does not deliver that context. Keep per-agent keys, context resets and shared Stop coverage. Use the current ledger, including globals and overlapping modules. Split a large transmission losslessly when a host cannot carry it at once.
 
-**Alternatives:** Deny parallel losers with a one-line reason: rejected because the hook cannot tell a concurrent sibling from the model's retry without a timing window, and a window would break immediate retries. Separate state file per agent: rejected because Stop fires for the parent and must see subagent touches. Reset on every SessionStart: rejected because resume and fork keep context.
+**Alternatives:** A single locked claim permitted sibling edits while the first denial was still being rendered. The original design could not distinguish the next model request from another tool in the same batch. The current clients expose that boundary.
 
-**Evidence:** scripts/probes.sh subagent and bigreason runs on 2026-09-08; test/hooks-context.test.ts; grader H13-H15 fail on 0.1.1 and pass on this build.
+**Evidence:** The project owner reconfirmed full delivery and behavior-based acceptance on 2026-12-28. Direct Claude Code runs in scripts/live-demo.ts verified a held multi-part edit, a held deletion in a second module and six withheld first writes followed by six correct retries. The grader compares the delivered records and the resulting state. A message claiming success cannot count as acceptance.
 
-**Reversal conditions:** Claude Code gives subagents their own session_id, or delivers a post-compaction signal with the surviving context, in which case the per-agent keys or the reset become unnecessary.
+**Reversal conditions:** Only an explicit change to the product requirement can relax complete delivery. Revisit the transport if a client changes its callbacks or loses any content. Keep edits blocked on an incomplete handoff and verify changes through direct use.
+
+### History
+
+- [D-0009] Injected pages are tracked per context (bare module for the parent, agent_id/module for subagents), reset on compact/clear, and claimed under the lock so parallel first touches inject once (superseded by [D-0010])
 <!-- END GENERATED: decisions -->
 
 <!-- BEGIN GENERATED: edges -->
@@ -152,7 +156,8 @@ _Date: 2026-09-08T04:16:52.059Z · Modules: core, plugin_
 
 - [D-0001] shared with [[plugin]]
 - [D-0008] shared with [[plugin]]
-- [D-0009] shared with [[plugin]]
+- [D-0009] shared with [[plugin]] (superseded)
+- [D-0010] shared with [[plugin]]
 <!-- END GENERATED: edges -->
 
 <!-- BEGIN GENERATED: global -->

@@ -5,14 +5,10 @@
     "wikiDir": "docs/wiki",
     "stateDir": ".claude/state/decision-wiki"
   },
-  "budgets": {
-    "injectionBytes": 8192,
-    "pageWholesaleBytes": 4096
-  },
   "modules": {
     "core": {
       "globs": ["src/**"],
-      "why": "The CLI and the pure core it drives: ledger, rendering, lint, check, and the three hook handlers.",
+      "why": "The CLI and the pure core it drives: ledger, rendering, lint, check, and the delivery and recording hooks.",
       "gate": true
     },
     "plugin": {

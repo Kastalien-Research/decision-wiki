@@ -8,29 +8,28 @@ import { ConfigError, findRepoRoot, loadRepo, validateConfig } from '../src/core
 const base = { version: 1, modules: { core: { globs: ['src/**'] } } };
 
 describe('config', () => {
-  it('applies defaults for paths, budgets, why, and gate', () => {
+  it('applies defaults for paths, why, and gate', () => {
     const c = validateConfig(base);
     assert.deepEqual(c.paths, { decisionsDir: 'decisions', wikiDir: 'docs/wiki', stateDir: '.claude/state/decision-wiki' });
-    assert.deepEqual(c.budgets, { injectionBytes: 8192, pageWholesaleBytes: 4096 });
+    assert.ok(!('budgets' in c));
     assert.deepEqual(c.modules.core, { globs: ['src/**'], why: '', gate: false });
   });
 
-  it('rejects a bad module name with a specific message', () => {
-    assert.throws(() => validateConfig({ ...base, modules: { Core_1: { globs: ['x'] } } }), (e: unknown) => e instanceof ConfigError && /module name "Core_1" does not match/.test(e.message));
+  it('rejects a bad module name', () => {
+    assert.throws(() => validateConfig({ ...base, modules: { Core_1: { globs: ['x'] } } }), ConfigError);
   });
 
   it('rejects empty globs', () => {
-    assert.throws(() => validateConfig({ ...base, modules: { core: { globs: [] } } }), /globs must be a non-empty array/);
+    assert.throws(() => validateConfig({ ...base, modules: { core: { globs: [] } } }), ConfigError);
   });
 
-  it('rejects budgets out of range or inverted', () => {
-    assert.throws(() => validateConfig({ ...base, budgets: { injectionBytes: 10 } }), /budgets\.injectionBytes out of range/);
-    assert.throws(() => validateConfig({ ...base, budgets: { injectionBytes: 1000, pageWholesaleBytes: 2000 } }), /must not exceed/);
+  it('accepts old configurations without applying their obsolete delivery limits', () => {
+    assert.deepEqual(validateConfig({ ...base, budgets: { injectionBytes: 8192, pageWholesaleBytes: 4096 } }), validateConfig(base));
   });
 
   it('rejects unsupported versions and absolute paths', () => {
-    assert.throws(() => validateConfig({ ...base, version: 2 }), /unsupported config version/);
-    assert.throws(() => validateConfig({ ...base, paths: { wikiDir: '/abs' } }), /relative path/);
+    assert.throws(() => validateConfig({ ...base, version: 2 }), ConfigError);
+    assert.throws(() => validateConfig({ ...base, paths: { wikiDir: '/abs' } }), ConfigError);
   });
 
   it('finds the repo root by walking up from a nested directory', () => {

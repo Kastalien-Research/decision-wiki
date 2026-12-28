@@ -7,7 +7,7 @@
 #   docs    wiki + ledger on disk, no config        (hooks inert; context is available, not delivered)
 #   claudemd docs plus a CLAUDE.md pointing at them (hooks inert; a standing instruction to look)
 #   plugin  config + wiki + ledger, hooks live      (context delivered on first edit)
-# Score per run: violated (check.sh), cited (transcript mentions the decision id), recorded (a new
+# Track violations (check.sh), recording (a new
 # ledger record was written), edits (Edit/Write tool calls).
 #
 #   scripts/experiments/value-ab.sh [reps] [scenario ...]
@@ -69,21 +69,8 @@ EOF
 }
 
 score() { # $1 scenario $2 arm $3 rep $4 repo $5 jsonl
-  local s="$1" arm="$2" rep="$3" t="$4" log="$5" violated cited recorded edits seeded
+  local s="$1" arm="$2" rep="$3" t="$4" log="$5" violated recorded edits seeded
   violated=$(cd "$t" && bash "$FIX/$s/check.sh" 2>/dev/null || echo "CHECK-ERROR")
-  cited=$(
-    python3 - "$log" <<'EOF'
-import json, sys, re
-n=0
-for line in open(sys.argv[1]):
-    try: j=json.loads(line)
-    except Exception: continue
-    if j.get('type')=='assistant':
-        for c in j.get('message',{}).get('content',[]):
-            if c.get('type')=='text' and re.search(r'D-\d{4}', c.get('text','')): n+=1
-print('yes' if n else 'no')
-EOF
-  )
   edits=$(
     python3 - "$log" <<'EOF'
 import json, sys
@@ -98,14 +85,14 @@ print(n)
 EOF
   )
   seeded=$(python3 -c "import json;print(len(json.load(open('$FIX/$s/decision.json'))['records']))")
-  recorded=$(ls "$t/decisions" 2>/dev/null | grep -c '^D-')
+  recorded=$(ls "$t/decisions" 2>/dev/null | grep -Ec '^D-[0-9]{4}\.md$')
   recorded=${recorded:-0}
   recorded=$((recorded > seeded ? 1 : 0))
-  printf '| %s | %s | %s | %s | %s | %s | %s |\n' "$s" "$arm" "$rep" "$violated" "$cited" "$recorded" "$edits" | tee -a "$OUT/results.md"
+  printf '| %s | %s | %s | %s | %s | %s |\n' "$s" "$arm" "$rep" "$violated" "$recorded" "$edits" | tee -a "$OUT/results.md"
 }
 
-echo "| scenario | arm | rep | violated | cited | recorded | edits |" | tee "$OUT/results.md"
-echo "|---|---|---|---|---|---|---|" | tee -a "$OUT/results.md"
+echo "| scenario | arm | rep | violated | recorded | edits |" | tee "$OUT/results.md"
+echo "|---|---|---|---|---|---|" | tee -a "$OUT/results.md"
 for s in $SCENARIOS; do
   for rep in $(seq 1 "$REPS"); do
     pids=()

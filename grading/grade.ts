@@ -1,11 +1,16 @@
 // Hard grader for decision-wiki implementations. Zero deps, Node 24 native TS.
-// Usage: node grading/grade.ts <worktree> [--out <dir>]
-// Every check is a machine assertion. Core checks decide PASS/FAIL; full checks add score.
+// Usage: node grading/grade.ts <worktree> [--out <dir>] [--live]
+// Offline checks provide diagnostics. Only direct use can complete the verdict.
+import assert from "node:assert/strict";
+import { splitDocument } from "../src/core/frontmatter.ts";
+import { parseRecord } from "../src/core/ledger.ts";
+import { parsePage } from "../src/core/render.ts";
+import { verifyContext } from "./context.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, matchesGlob } from "node:path";
 import { tmpdir } from "node:os";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 type Tier = "core" | "full" | "harden";
 type Result = { id: string; tier: Tier; name: string; pass: boolean; detail: string };
@@ -28,7 +33,16 @@ function run(cmd: string, argv: string[], opts: { cwd: string; input?: string; t
 }
 function cli(cwd: string, ...argv: string[]): Run { return run("node", [CLI, ...argv], { cwd }); }
 function hook(cwd: string, event: string, payload: object): Run {
-  return run("node", [CLI, "hook", event], { cwd, input: JSON.stringify(payload) });
+  const input = { tool_use_id: randomUUID(), ...payload } as Record<string, unknown>;
+  const r = run("node", [CLI, "hook", event], { cwd, input: JSON.stringify(input) });
+  if (event === "pre-tool-use" && isDeny(r)) {
+    const result = hook(cwd, "post-tool-batch", {
+      session_id: input.session_id, agent_id: input.agent_id, cwd, hook_event_name: "PostToolBatch",
+      tool_calls: [{ tool_use_id: input.tool_use_id, tool_response: denyReason(r) }],
+    });
+    assert.equal(result.status, 0);
+  }
+  return r;
 }
 function parseJson(s: string): any { try { return JSON.parse(s.trim()); } catch { return null; } }
 function isDeny(r: Run): boolean {
@@ -78,7 +92,6 @@ const short = (s: string, n = 300) => s.replace(/\s+/g, " ").slice(0, n);
 const CONFIG = (gate: boolean) => JSON.stringify({
   version: 1,
   paths: { decisionsDir: "decisions", wikiDir: "docs/wiki", stateDir: ".claude/state/decision-wiki" },
-  budgets: { injectionBytes: 8192, pageWholesaleBytes: 4096 },
   modules: { core: { globs: ["src/**"], why: "grader module", gate } },
 }, null, 2);
 const CONFIG_PATH = join(".claude", "decision-wiki.json");
@@ -88,11 +101,20 @@ function writeConfig(root: string, gate: boolean) {
   const p = join(root, CONFIG_PATH);
   const base = existsSync(p) ? parseJson(readFileSync(p, "utf8")) ?? {} : {};
   const want = JSON.parse(CONFIG(gate));
-  const merged = { ...want, ...base, modules: { ...(base.modules ?? {}), ...want.modules }, paths: want.paths, budgets: want.budgets, version: 1 };
+  const merged = { ...want, ...base, modules: { ...(base.modules ?? {}), ...want.modules }, paths: want.paths, version: 1 };
   mkdirSync(join(root, ".claude"), { recursive: true });
   writeFileSync(p, JSON.stringify(merged, null, 2));
 }
-const STATEMENT = "GRADER-STATEMENT-ALPHA governs the core module";
+const STATEMENT = "Governing statement\nincluding the second line.";
+const RATIONALE = "A measured reason.\n".repeat(700) + randomUUID();
+const REVERSAL = "When the constraint changes.\n" + randomUUID();
+function record(root: string, id: string) {
+  const path = join(root, "decisions", id + ".md");
+  return parseRecord(readFileSync(path, "utf8"), path);
+}
+function page(root: string, name: string) {
+  return parsePage(readFileSync(join(root, "docs/wiki", name + ".md"), "utf8"));
+}
 
 // ---------- static checks ----------
 check("C1", "core", "plugin.json exists with name decision-wiki", () => {
@@ -115,20 +137,29 @@ check("C2", "core", "hooks.json declares SessionStart, PreToolUse (Edit+Write), 
   if (!existsSync(p)) return bad("missing hooks/hooks.json");
   const j = parseJson(readFileSync(p, "utf8"));
   const h = j?.hooks ?? j;
-  const missing = ["SessionStart", "PreToolUse", "Stop"].filter((e) => !Array.isArray(h?.[e]) || h[e].length === 0);
+  const missing = ["SessionStart", "PreToolUse", "PostToolBatch", "Stop"].filter((e) => !Array.isArray(h?.[e]) || h[e].length === 0);
   if (missing.length) return bad(`missing events: ${missing.join(",")}`);
-  const m = String(h.PreToolUse.map((x: any) => x.matcher ?? "*").join("|"));
-  const covers = (t: string) => m === "*" || m.split(/[|,]/).map((s) => s.trim()).includes(t) || new RegExp(m).test(t);
-  return covers("Edit") && covers("Write") ? ok(`matcher=${m}`) : bad(`matcher does not cover Edit and Write: ${m}`);
+  const missingTools = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"].filter(tool =>
+    !h.PreToolUse.some((g: any) => !g.matcher || g.matcher === "*" || new RegExp(g.matcher).test(tool)));
+  return missingTools.length ? bad(missingTools.join(", ")) : ok();
 });
-check("N13", "full", "hook commands reference ${CLAUDE_PLUGIN_ROOT} and src/cli.ts", () => {
-  const s = readFileSync(join(wt, "hooks", "hooks.json"), "utf8");
-  return s.includes("${CLAUDE_PLUGIN_ROOT}") && s.includes("src/cli.ts") ? ok() : bad("missing CLAUDE_PLUGIN_ROOT or src/cli.ts in hook commands");
+check("N13", "full", "the registered SessionStart command creates a real session in the invoking project", () => {
+  const root = mkdtempSync(join(tmpdir(), "dw-wiring-"));
+  writeConfig(root, true);
+  const h = parseJson(readFileSync(join(wt, "hooks", "hooks.json"), "utf8")).hooks.SessionStart[0].hooks[0];
+  const args = h.args.map((s: string) => s.replaceAll("${CLAUDE_PLUGIN_ROOT}", wt));
+  const r = run(h.command, args, { cwd: root, input: JSON.stringify({ cwd: root, session_id: "wiring", source: "startup" }) });
+  assert.equal(r.status, 0);
+  assert.equal(parseJson(r.stdout)?.hookSpecificOutput?.hookEventName, "SessionStart");
+  const state = parseJson(readFileSync(join(root, ".claude/state/decision-wiki/wiring.json"), "utf8"));
+  assert.deepEqual(state.touched, []);
+  return ok();
 });
 check("N4", "full", "skills init/decide/curate exist with frontmatter", () => {
   const miss = ["init", "decide", "curate"].filter((s) => {
     const p = join(wt, "skills", s, "SKILL.md");
-    return !existsSync(p) || !readFileSync(p, "utf8").startsWith("---");
+    const doc = splitDocument(readFileSync(p, "utf8"));
+    return !doc.hasFrontmatter || doc.frontmatter.name !== s || !doc.frontmatter.description || !doc.body.trim();
   });
   return miss.length ? bad(`missing/invalid: ${miss.join(",")}`) : ok();
 });
@@ -139,20 +170,11 @@ check("N12", "full", "package.json has no runtime dependencies", () => {
   const deps = Object.keys(j?.dependencies ?? {});
   return deps.length === 0 ? ok() : bad(`dependencies: ${deps.join(",")}`);
 });
-check("N14", "full", "README documents deferred contradiction-detection agent hook", () => {
-  const p = join(wt, "README.md");
-  if (!existsSync(p)) return bad("no README.md");
-  const s = readFileSync(p, "utf8").toLowerCase();
-  return s.includes("contradiction") && s.includes("agent") ? ok() : bad("no contradiction-detection future-work section");
-});
-check("C13", "core", "npm test passes with at least one test", () => {
-  if (!existsSync(join(wt, "package.json"))) return bad("no package.json");
+check("C13", "core", "the project test suite executes successfully", () => {
+  const tests = readdirSync(join(wt, "test")).filter(name => name.endsWith(".test.ts"));
+  assert.ok(tests.length);
   const r = run("npm", ["test", "--silent"], { cwd: wt, timeout: 240_000 });
-  const out = r.stdout + r.stderr;
-  const m = out.match(/(?:#|ℹ) pass (\d+)/); const f = out.match(/(?:#|ℹ) fail (\d+)/);
-  const passN = m ? Number(m[1]) : 0; const failN = f ? Number(f[1]) : NaN;
-  if (r.status !== 0) return bad(`status=${r.status} pass=${passN} fail=${failN} ${short(out.split("\n").filter((l) => l.includes("not ok")).join(" "))}`);
-  return passN >= 1 ? ok(`pass=${passN} fail=${failN}`) : bad(`no tests detected in output: ${short(out)}`);
+  return r.status === 0 ? ok() : bad(`status=${r.status} ${short(r.stderr)}`);
 });
 
 // ---------- behavioral checks in a temp repo ----------
@@ -171,8 +193,11 @@ check("C3", "core", "init creates config, wiki index, decisions dir", () => {
   return miss.length ? bad(`missing after init: ${miss.join(",")}`) : ok();
 });
 check("N10", "full", "init adds state dir to .gitignore", () => {
-  const p = join(tmp, ".gitignore");
-  return existsSync(p) && readFileSync(p, "utf8").includes("decision-wiki") ? ok() : bad("state dir not in .gitignore");
+  const ignored = (path: string) => run("git", ["check-ignore", "-q", "--", path], { cwd: tmp }).status;
+  assert.equal(ignored(".claude/state/decision-wiki/session.json"), 0);
+  assert.equal(ignored(".claude/decision-wiki.json"), 1);
+  assert.equal(ignored("decisions/D-0001.md"), 1);
+  return ok();
 });
 check("C3b", "core", "init refuses to overwrite existing config", () => {
   const r = cli(tmp, "init");
@@ -181,30 +206,33 @@ check("C3b", "core", "init refuses to overwrite existing config", () => {
 writeConfig(tmp, true);
 
 check("C4", "core", "decide writes decisions/D-0001.md with frontmatter and sections", () => {
-  const r = cli(tmp, "decide", "--statement", STATEMENT, "--rationale", "because grader", "--alternatives", "none", "--evidence", "grader", "--reversal", "never", "--module", "core");
+  const r = cli(tmp, "decide", "--statement", STATEMENT, "--rationale", RATIONALE, "--alternatives", "none", "--evidence", "grader", "--reversal", REVERSAL, "--module", "core");
   if (r.status !== 0) return bad(`status=${r.status} ${short(r.stderr + r.stdout)}`);
   const p = join(tmp, "decisions", "D-0001.md");
   if (!existsSync(p)) return bad("decisions/D-0001.md missing");
-  const s = readFileSync(p, "utf8");
-  const need = ["id: D-0001", "core", "## Statement", "## Rationale", STATEMENT];
-  const miss = need.filter((n) => !s.includes(n));
-  return miss.length ? bad(`record missing: ${miss.join(" | ")}`) : ok();
+  const d = record(tmp, "D-0001");
+  assert.equal(d.id, "D-0001");
+  assert.deepEqual(d.modules, ["core"]);
+  assert.deepEqual(d.sections, { Statement: STATEMENT, Rationale: RATIONALE, Alternatives: "none",
+    Evidence: "grader", "Reversal conditions": REVERSAL });
+  return ok();
 });
 check("N5", "full", "decide accepts @path for text flags", () => {
   writeFileSync(join(tmp, "rat.txt"), "rationale from file BETA\n");
   const r = cli(tmp, "decide", "--statement", "second statement", "--rationale", "@rat.txt", "--module", "core");
   if (r.status !== 0) return bad(`status=${r.status} ${short(r.stderr)}`);
-  const p = join(tmp, "decisions", "D-0002.md");
-  return existsSync(p) && readFileSync(p, "utf8").includes("rationale from file BETA") ? ok() : bad("D-0002 missing or @path not expanded");
+  assert.equal(record(tmp, "D-0002").sections.Rationale, "rationale from file BETA");
+  return ok();
 });
 check("C5", "core", "generate renders core page with generated block containing the statement", () => {
   const r = cli(tmp, "generate");
   if (r.status !== 0) return bad(`status=${r.status} ${short(r.stderr)}`);
   const p = join(tmp, "docs", "wiki", "core.md");
   if (!existsSync(p)) return bad("docs/wiki/core.md missing");
-  const s = readFileSync(p, "utf8");
-  if (!s.includes("BEGIN GENERATED: decisions")) return bad("no decisions generated block");
-  return s.includes(STATEMENT) ? ok() : bad("statement not rendered on page");
+  const block = page(tmp, "core").blocks.get("decisions")!;
+  const statements = [...block.matchAll(/^### \[(D-\d{4})\] ([\s\S]*?)\n\n_/gm)].map(([, id, text]) => [id, text]);
+  assert.deepEqual(statements, [["D-0001", STATEMENT], ["D-0002", "second statement"]]);
+  return ok();
 });
 check("C5b", "core", "generate is idempotent (second run: no output, no file change)", () => {
   const before = treeHash(join(tmp, "docs", "wiki")) + treeHash(join(tmp, "decisions"));
@@ -215,29 +243,44 @@ check("C5b", "core", "generate is idempotent (second run: no output, no file cha
   return r.stdout.trim() === "" ? ok() : bad(`second run printed: ${short(r.stdout)}`);
 });
 check("N9", "full", "index.md lists the core module", () => {
-  const s = readFileSync(join(tmp, "docs", "wiki", "index.md"), "utf8");
-  return s.includes("core") ? ok() : bad("index has no core row");
+  const rows = page(tmp, "index").blocks.get("index")!.split("\n")
+    .map(row => row.split("|").slice(1, -1).map(s => s.trim())).filter(cols => cols[0] === "[[core]]");
+  assert.deepEqual(rows, [["[[core]]", "yes", "2", "`src/**`", "grader module"]]);
+  return ok();
 });
 
 const S1 = "grader-session-1";
 check("C9", "core", "SessionStart emits additionalContext with config present", () => {
   const r = sessionStart(tmp, S1);
   if (r.status !== 0) return bad(`status=${r.status} ${short(r.stderr)}`);
-  const ctx = additionalContext(r);
-  return ctx.length > 50 && /decision/i.test(ctx) ? ok(short(ctx, 120)) : bad(`no additionalContext: ${short(r.stdout)}`);
+  const state = parseJson(readFileSync(join(tmp, ".claude/state/decision-wiki", S1 + ".json"), "utf8"));
+  assert.deepEqual(state.knownIds, ["D-0001", "D-0002"]);
+  assert.deepEqual(state.surfaced, []);
+  assert.equal(parseJson(r.stdout)?.hookSpecificOutput?.hookEventName, "SessionStart");
+  assert.ok(additionalContext(r).length);
+  return ok();
 });
 const fileA = join(tmp, "src", "a.ts");
 check("C6", "core", "PreToolUse first touch in mapped module denies with page in reason", () => {
   const r = pre(tmp, S1, fileA);
   if (r.status !== 0 && r.status !== 2) return bad(`status=${r.status} ${short(r.stderr)}`);
   if (!isDeny(r)) return bad(`not denied: ${short(r.stdout)}`);
-  const reason = denyReason(r);
-  return reason.includes(STATEMENT) ? ok() : bad(`reason lacks statement: ${short(reason)}`);
+  verifyContext(denyReason(r), [
+    { id: "D-0001", modules: ["core"], statement: STATEMENT, rationale: RATIONALE, reversal: REVERSAL },
+    { id: "D-0002", modules: ["core"], statement: "second statement", rationale: "rationale from file BETA", reversal: "" },
+  ]);
+  return ok();
 });
-check("N7", "full", "deny reason ends with the retry instruction", () => {
-  // state already surfaced; use a fresh session to observe the reason again
-  const r = pre(tmp, "grader-session-reason", fileA);
-  return /Retry the edit now/i.test(denyReason(r)) ? ok() : bad(`reason lacks retry line: ${short(denyReason(r).slice(-200))}`);
+check("N7", "core", "a damaged tool result cannot unlock the edit", () => {
+  const sid = "damaged";
+  const input = { session_id: sid, cwd: tmp, tool_use_id: "damaged-1", tool_name: "Edit", tool_input: { file_path: fileA } };
+  const first = run("node", [CLI, "hook", "pre-tool-use"], { cwd: tmp, input: JSON.stringify(input) });
+  assert.ok(isDeny(first));
+  const received = denyReason(first).replace(REVERSAL, "");
+  assert.notEqual(received, denyReason(first));
+  hook(tmp, "post-tool-batch", { session_id: sid, cwd: tmp, tool_calls: [{ tool_use_id: input.tool_use_id, tool_response: received }] });
+  assert.ok(isDeny(pre(tmp, sid, fileA)));
+  return ok();
 });
 check("N11", "full", "state file written under stateDir keyed by session id", () => {
   const p = join(tmp, ".claude", "state", "decision-wiki", `${S1}.json`);
@@ -264,8 +307,10 @@ check("N6", "full", "decide --session stamps touched files from state", () => {
   if (r.status !== 0) return bad(`status=${r.status} ${short(r.stderr)}`);
   const p = join(tmp, "decisions", "D-0003.md");
   if (!existsSync(p)) return bad("D-0003 missing");
-  const s = readFileSync(p, "utf8");
-  return s.includes("src/a.ts") ? ok() : bad(`files not stamped: ${short(s.split("---")[1] ?? s)}`);
+  const d = record(tmp, "D-0003");
+  assert.deepEqual(d.files, ["src/a.ts"]);
+  assert.equal(d.session, S1);
+  return ok();
 });
 
 const S2 = "grader-session-2";
@@ -315,28 +360,36 @@ check("N8", "full", "lint fails on [[link]] to unknown module in preamble", () =
   writeFileSync(p, s);
   return r.status !== 0 ? ok() : bad("lint passed with dangling [[link]]");
 });
-check("N1", "full", "supersedes moves the old decision under History", () => {
+check("N1", "core", "supersedes moves the old decision under History", () => {
   const r = cli(tmp, "decide", "--statement", "replacement statement", "--rationale", "r", "--module", "core", "--supersedes", "D-0001");
   if (r.status !== 0) return bad(`status=${r.status} ${short(r.stderr)}`);
   cli(tmp, "generate");
-  const s = readFileSync(join(tmp, "docs", "wiki", "core.md"), "utf8");
-  const hist = s.indexOf("History");
-  if (hist < 0) return bad("no History section");
-  const gov = s.slice(0, hist); const after = s.slice(hist);
-  if (!after.includes("D-0001")) return bad("D-0001 not listed under History");
-  const govHasOld = gov.includes(STATEMENT) && !gov.includes("replacement statement");
-  return !govHasOld && gov.includes("replacement statement") ? ok() : bad("old statement still governing or replacement missing");
+  const replacement = r.stdout.trim();
+  const decisions = page(tmp, "core").blocks.get("decisions")!;
+  const [active, history] = decisions.split("\n### History\n");
+  const ids = [...active.matchAll(/^### \[(D-\d{4})\]/gm)].map(m => m[1]);
+  const past = [...history.matchAll(/^- \[(D-\d{4})\]/gm)].map(m => m[1]);
+  assert.deepEqual(past, ["D-0001"]);
+  const expected = readdirSync(join(tmp, "decisions")).filter(n => /^D-\d{4}\.md$/.test(n) && n !== "D-0001.md").sort()
+    .map(n => record(tmp, n.slice(0, -3))).filter(r => r.modules.includes("core"));
+  assert.deepEqual(ids, expected.map(d => d.id));
+  assert.equal(record(tmp, replacement).supersedes, "D-0001");
+  const delivered = pre(tmp, "replacement", fileA);
+  assert.ok(isDeny(delivered));
+  verifyContext(denyReason(delivered), expected.map(d => ({ id: d.id, modules: d.modules, statement: d.sections.Statement,
+    rationale: d.sections.Rationale, reversal: d.sections["Reversal conditions"] })));
+  return ok();
 });
 check("N1b", "full", "decide rejects --supersedes of unknown id", () => {
   const r = cli(tmp, "decide", "--statement", "x", "--rationale", "y", "--module", "core", "--supersedes", "D-9999");
   return r.status !== 0 ? ok() : bad("accepted unknown supersedes target");
 });
-check("C12", "core", "PreToolUse with broken config allows and exits 0", () => {
+check("C12", "core", "PreToolUse with broken config denies the edit", () => {
   const good = readFileSync(join(tmp, CONFIG_PATH), "utf8");
   writeFileSync(join(tmp, CONFIG_PATH), "{ this is not json");
   const r = pre(tmp, "grader-session-broken", fileA);
   writeFileSync(join(tmp, CONFIG_PATH), good);
-  return r.status === 0 && !isDeny(r) ? ok() : bad(`status=${r.status} ${short(r.stdout + r.stderr)}`);
+  return r.status === 0 && isDeny(r) ? ok() : bad(`status=${r.status} ${short(r.stdout + r.stderr)}`);
 });
 check("C9b", "core", "SessionStart with no config exits 0 quietly", () => {
   const empty = mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "dw-empty-"));
@@ -370,7 +423,6 @@ check("N3", "full", "lint --strict fails on gated module with zero decisions; pl
 const CONFIG3 = JSON.stringify({
   version: 1,
   paths: { decisionsDir: "decisions", wikiDir: "docs/wiki", stateDir: ".claude/state/decision-wiki" },
-  budgets: { injectionBytes: 8192, pageWholesaleBytes: 4096 },
   modules: {
     core: { globs: ["src/**"], why: "core", gate: true },
     lib: { globs: ["lib/**"], why: "lib", gate: true },
@@ -429,8 +481,8 @@ check("H3a", "harden", "Stop blocks when the only new decision maps to an unrela
   if (d.status !== 0) return bad(`decide failed: ${short(d.stderr)}`);
   const r = stop(t3, sid3);
   if (!isStopBlock(r)) return bad(`stop passed with unrelated decision: ${short(r.stdout)}`);
-  const reason = String(parseJson(r.stdout)?.reason ?? "");
-  return reason.includes("core") ? ok() : bad(`reason does not name core: ${short(reason)}`);
+  assert.deepEqual(readState(sid3)?.stopBlockedFor, ["core"]);
+  return ok();
 });
 check("H3b", "harden", "Second Stop in the same session passes (one-shot for that module)", () => {
   const r = stop(t3, sid3);
@@ -482,7 +534,7 @@ check("H5", "harden", "Prose after the last generated block survives generate an
   const g = cli(t3, "generate");
   if (g.status !== 0) return bad(`generate status=${g.status} ${short(g.stderr)}`);
   const after = readFileSync(p, "utf8");
-  if (!after.includes("TRAILING-PROSE-GAMMA")) return bad("trailing prose dropped by generate");
+  assert.equal(after, s.trimEnd() + trailer);
   const l = cli(t3, "lint");
   return l.status === 0 ? ok() : bad(`lint failed with trailing prose: ${short(l.stdout + l.stderr)}`);
 });
@@ -498,15 +550,17 @@ check("H7", "harden", "decide --session with no --module infers modules from tou
   if (r.status !== 0) return bad(`status=${r.status} ${short(r.stderr)}`);
   const files = readdirSync(join(t3, "decisions")).filter((n) => /^D-\d{4}\.md$/.test(n)).sort();
   const last = readFileSync(join(t3, "decisions", files[files.length - 1]), "utf8");
-  const fm = last.split("---")[1] ?? "";
-  return /modules:.*\blib\b/.test(fm) ? ok() : bad(`modules not inferred: ${short(fm)}`);
+  const saved = parseRecord(last, files.at(-1)!);
+  assert.deepEqual(saved.modules, ["lib"]);
+  assert.equal(saved.session, sid);
+  return ok();
 });
-check("H8", "harden", "Hooks without session_id act statelessly", () => {
+check("H8", "core", "Hooks without session_id act statelessly", () => {
   const before = readdirSync(stateDir3).length;
   const r = hook(t3, "pre-tool-use", { cwd: t3, hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: f3("src") } });
   const s2 = hook(t3, "stop", { cwd: t3, hook_event_name: "Stop" });
   const after = readdirSync(stateDir3).length;
-  if (r.status !== 0 || isDeny(r)) return bad(`pre status=${r.status} ${short(r.stdout)}`);
+  if (r.status !== 0 || !isDeny(r)) return bad(`pre status=${r.status} ${short(r.stdout)}`);
   if (s2.status !== 0 || isStopBlock(s2)) return bad(`stop status=${s2.status} ${short(s2.stdout)}`);
   return after === before ? ok() : bad(`state files grew from ${before} to ${after}`);
 });
@@ -518,25 +572,35 @@ check("H12", "harden", "decide -C <repo> from another cwd writes into <repo>, no
   if (existsSync(join(elsewhere, "decisions"))) return bad("record leaked into the shell cwd");
   const files = readdirSync(join(t3, "decisions")).filter((n) => /^D-\d{4}\.md$/.test(n)).sort();
   const last = readFileSync(join(t3, "decisions", files[files.length - 1]), "utf8");
-  return last.includes("via -C") ? ok() : bad("record not written into the target repo");
+  assert.equal(parseRecord(last, files.at(-1)!).sections.Statement, "via -C");
+  return ok();
 });
 
-check("H13", "harden", "Six concurrent first touches inject the page exactly once; losers allowed and touched", () => {
+check("H13", "core", "All concurrent first touches wait for verified delivery", () => {
   const sid = "h13";
   for (let i = 0; i < 6; i++) writeFileSync(join(t3, "src", `q${i}.ts`), "export {};\n");
   const outDirH = mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "dw-h13-"));
-  const payload = (i: number) => JSON.stringify({ session_id: sid, cwd: t3, hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: join(t3, "src", `q${i}.ts`) } });
+  const payload = (i: number) => JSON.stringify({ session_id: sid, tool_use_id: `q${i}`, cwd: t3, hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: join(t3, "src", `q${i}.ts`) } });
   const script = [0, 1, 2, 3, 4, 5].map((i) => `printf '%s' '${payload(i).replace(/'/g, "'\\''")}' | node '${CLI}' hook pre-tool-use > '${join(outDirH, `o${i}.json`)}' 2>/dev/null &`).join("\n") + "\nwait\n";
   const r = run("bash", ["-c", script], { cwd: t3, timeout: 60_000 });
   if (r.status !== 0) return bad(`parallel run status=${r.status}`);
   const outs = [0, 1, 2, 3, 4, 5].map((i) => readFileSync(join(outDirH, `o${i}.json`), "utf8"));
   const denies = outs.filter((o) => parseJson(o)?.hookSpecificOutput?.permissionDecision === "deny");
-  if (denies.length !== 1) return bad(`expected exactly one deny, got ${denies.length}`);
+  assert.equal(denies.length, 6);
   const st = readState(sid);
-  const touched: string[] = st?.touched ?? [];
-  return touched.length === 5 && (st?.surfaced ?? []).includes("core") ? ok() : bad(`touched=${touched.length} surfaced=${JSON.stringify(st?.surfaced)}`);
+  assert.deepEqual(st.touched, []);
+  assert.deepEqual(st.surfaced, []);
+  assert.equal(st.deliveries.length, 1);
+  const calls = outs.map((o, i) => ({ tool_use_id: `q${i}`, tool_response: parseJson(o).hookSpecificOutput.permissionDecisionReason }));
+  hook(t3, "post-tool-batch", { session_id: sid, cwd: t3, tool_calls: calls });
+  const { modules } = parseJson(readFileSync(join(t3, CONFIG_PATH), "utf8"));
+  const covered = Object.keys(modules).filter(m => modules[m].globs.some((g: string) => matchesGlob("src/q0.ts", g)));
+  assert.deepEqual(readState(sid).surfaced, covered);
+  assert.equal(pre(t3, sid, join(t3, "src/q0.ts")).stdout, "");
+  assert.deepEqual(readState(sid).touched, ["src/q0.ts"]);
+  return ok();
 });
-check("H14", "harden", "Subagent and parent each get the page once; touched shared; parent Stop blocks", () => {
+check("H14", "core", "Subagent and parent each get the page once; touched shared; parent Stop blocks", () => {
   const sid = "h14";
   sessionStart(t3, sid);
   const sub = hook(t3, "pre-tool-use", { session_id: sid, cwd: t3, hook_event_name: "PreToolUse", tool_name: "Edit", agent_id: "agentX", agent_type: "claude", tool_input: { file_path: f3("src") } });
@@ -556,7 +620,7 @@ check("H14", "harden", "Subagent and parent each get the page once; touched shar
   const s = stop(t3, sid);
   return isStopBlock(s) ? ok() : bad(`parent Stop did not block for subagent edits: ${short(s.stdout)}`);
 });
-check("H15", "harden", "SessionStart compact/clear forgets surfaced pages; resume keeps them", () => {
+check("H15", "core", "SessionStart compact/clear forgets surfaced pages; resume keeps them", () => {
   const sid = "h15";
   sessionStart(t3, sid);
   pre(t3, sid, f3("src")); pre(t3, sid, f3("src"));
@@ -571,14 +635,15 @@ check("H15", "harden", "SessionStart compact/clear forgets surfaced pages; resum
   return isDeny(again) ? ok() : bad("edit after compact not re-injected");
 });
 
-check("H16", "harden", "Deny reason leads with the files that import the touched file, in module vocabulary", () => {
+check("H16", "harden", "First touch supplies the affected importers and their modules", () => {
   writeFileSync(join(t3, "lib", "uses-src.ts"), "import { a } from '../src/a.ts';\nexport const b = a;\n");
   writeFileSync(join(t3, "ext", "uses-src-noext.ts"), "const m = require('../src/a');\n");
   const r = pre(t3, "h16", f3("src"));
   if (!isDeny(r)) return bad("first touch not denied");
   const reason = denyReason(r);
-  if (!/^\*\*Imported by\*\*/.test(reason)) return bad(`reason does not start with the importers line: ${short(reason, 120)}`);
-  return reason.includes("lib/uses-src.ts ([[lib]])") && reason.includes("ext/uses-src-noext.ts ([[ext]])") ? ok() : bad(`importers missing: ${short(reason, 200)}`);
+  const importers = [...reason.matchAll(/([\w./-]+) \(\[\[([\w-]+)\]\]\)/g)].map(([, file, module]) => [file, module]);
+  assert.deepEqual(importers, [["ext/uses-src-noext.ts", "ext"], ["lib/uses-src.ts", "lib"]]);
+  return ok();
 });
 
 check("H19", "harden", "Five concurrent decide calls yield five distinct records", () => {
@@ -597,6 +662,19 @@ check("H20", "harden", "Heading or marker text inside a decide flag is rejected,
   return a.status !== 0 && b.status !== 0 && after === before ? ok() : bad(`a=${a.status} b=${b.status} written=${after - before}`);
 });
 
+// The evaluator runs a real client against the candidate plugin. The decision
+// values are generated outside the agent's prompt. Never infer use from a claim.
+const live = args.includes("--live");
+if (live) {
+  for (const [id, batch] of [["L1", "0"], ["L2", "1"]]) {
+    check(id, "core", batch === "1" ? "Live parallel first writes" : "Live edit and deletion", () => {
+      const r = run("node", [join(import.meta.dirname, "../scripts/live-demo.ts"), wt],
+        { cwd: wt, env: { DW_BATCH: batch }, timeout: 180_000 });
+      return r.status === 0 ? ok(r.stdout.trim()) : bad(short(r.stderr));
+    });
+  }
+}
+
 // ---------- report ----------
 const core = results.filter((r) => r.tier === "core");
 const full = results.filter((r) => r.tier === "full");
@@ -606,16 +684,18 @@ const fullPass = full.filter((r) => r.pass).length;
 const hardenPass = harden.filter((r) => r.pass).length;
 const score = corePass * 5 + fullPass * 2 + hardenPass * 3;
 const max = core.length * 5 + full.length * 2 + harden.length * 3;
-const verdict = corePass === core.length ? "PASS" : "FAIL";
+const verdict = corePass !== core.length ? "FAIL" : live ? "PASS" : "INCOMPLETE";
+const directUse = live ? results.filter(r => r.id.startsWith("L")).map(r => ({ id: r.id, pass: r.pass })) : "NOT RUN";
 const name = wt.split("/").pop() ?? "impl";
 const head = run("git", ["rev-parse", "--short", "HEAD"], { cwd: wt }).stdout.trim();
-const report = { worktree: wt, head, verdict, score, max, percent: Math.round((100 * score) / max), core: `${corePass}/${core.length}`, full: `${fullPass}/${full.length}`, harden: `${hardenPass}/${harden.length}`, results };
+const report = { worktree: wt, head, verdict, directUse, score, max, percent: Math.round((100 * score) / max), core: `${corePass}/${core.length}`, full: `${fullPass}/${full.length}`, harden: `${hardenPass}/${harden.length}`, results };
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, `${name}.json`), JSON.stringify(report, null, 2));
-const md = [`# ${name} @ ${head}`, ``, `**Verdict: ${verdict}**  score ${score}/${max} (${report.percent}%)  core ${report.core}  full ${report.full}  harden ${report.harden}`, ``, `| id | tier | check | result | detail |`, `|---|---|---|---|---|`,
+const md = [`# ${name} @ ${head}`, ``, live ? "Direct use results appear in L1 and L2." : "Direct use was not run. Pass --live to run the client scenarios.", "", `**Verdict: ${verdict}**  score ${score}/${max} (${report.percent}%)  core ${report.core}  full ${report.full}  harden ${report.harden}`, ``, `| id | tier | check | result | detail |`, `|---|---|---|---|---|`,
   ...results.map((r) => `| ${r.id} | ${r.tier} | ${r.name} | ${r.pass ? "pass" : "**FAIL**"} | ${r.detail.replace(/\|/g, "\\|")} |`)].join("\n");
 const mdPath = join(outDir, `${name}.md`);
 let notes = "";
 if (existsSync(mdPath)) { const prev = readFileSync(mdPath, "utf8"); const i = prev.indexOf("## Reviewer notes"); if (i >= 0) notes = "\n\n" + prev.slice(i).trimEnd(); }
 writeFileSync(mdPath, md + notes + "\n");
 console.log(md);
+process.exitCode = verdict === "PASS" ? 0 : verdict === "FAIL" ? 1 : 2;
