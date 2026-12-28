@@ -59,7 +59,7 @@ id (for example `D-0007`) and regenerates the wiki.
 Read the regenerated page for the primary module and show the new entry to the user:
 
 ```bash
-sed -n '1,80p' docs/wiki/<module>.md
+cat docs/wiki/<module>.md
 ```
 
 Then run `node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" -C "${CLAUDE_PROJECT_DIR}" lint` and fix anything it reports. If the

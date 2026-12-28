@@ -1,18 +1,15 @@
 # decision-wiki
 
-A Claude Code plugin that gives a session a module's decision context before it edits the
-module, and records new decisions so the next session inherits them.
+**Before an agent can edit or delete code in a module for the first time in a session,
+it must receive every governing decision for that module, the full rationale for each,
+and all recorded reversal conditions in its own context.** This is why decision-wiki exists.
 
-- **Ledger**: one markdown file per decision under `decisions/`, append-only, with YAML
-  frontmatter (`decisions/D-NNNN.md`).
-- **Wiki**: one page per module under `docs/wiki/`, rendered from the ledger plus a curated
-  preamble that Claude maintains.
-- **Hooks**: SessionStart injects the consult contract; the first Edit/Write per module per
-  session is denied with the module page in the reason and allowed on retry; Stop blocks once
-  when a gated module changed with no decision recorded.
+The ledger stores one Markdown file per decision under `decisions/`. A module's wiki page
+combines a curated introduction and generated records. New decisions are appended so that
+the next agent inherits why the code works this way and when to revisit it.
 
-Runtime: Node 24 running TypeScript natively (erasable syntax only, no build step), zero
-runtime dependencies, `node --test`.
+The standalone plugin uses Claude Code with [PostToolBatch](https://code.claude.com/docs/en/hooks#posttoolbatch)
+and Node 24 or newer. It has no runtime dependencies.
 
 ## Install
 
@@ -69,7 +66,7 @@ repository and appended to that repository's ledger.
 | `generate` | Renders module pages and `index.md`, rewriting only generated blocks and frontmatter hashes. Idempotent: a second run writes nothing and prints nothing. |
 | `lint [--strict]` | Checks ledger and wiki. Exit 1 on any error; under `--strict`, warnings are errors too (except the advisory rule below). |
 | `check <base> <head>` | `git diff --name-only base..head`; exit 1 when a gated module changed and no `decisions/D-NNNN.md` added in the range (read at `head`) has that module or `*` in its `modules`. Per module: a record mapped to an unrelated module does not cover the change. |
-| `hook <session-start\|pre-tool-use\|stop>` | Runs a hook handler over Claude Code hook JSON on stdin. Always exits 0. |
+| `hook <session-start\|pre-tool-use\|post-tool-batch\|pre-model-request\|stop>` | Runs a hook handler over Claude Code hook JSON on stdin. Always exits 0. |
 
 ### Config: `.claude/decision-wiki.json`
 
@@ -77,14 +74,13 @@ repository and appended to that repository's ledger.
 {
   "version": 1,
   "paths": { "decisionsDir": "decisions", "wikiDir": "docs/wiki", "stateDir": ".claude/state/decision-wiki" },
-  "budgets": { "injectionBytes": 8192, "pageWholesaleBytes": 4096 },
   "modules": {
     "core": { "globs": ["src/**"], "why": "…", "gate": true }
   }
 }
 ```
 
-`paths` and `budgets` default to the values above. Module names match
+`paths` defaults to the values above. Legacy `budgets` settings are ignored. Module names match
 `^[a-z0-9]+(?:-[a-z0-9]+)*$`; `globs` are repo-relative and matched with `node:path`
 `matchesGlob`. Files under `wikiDir`, `decisionsDir`, and `stateDir` never match a module.
 
@@ -92,116 +88,54 @@ Record format and page anatomy are documented in `docs/wiki/SCHEMA.md` (written 
 
 ## Hooks
 
-Declared in `hooks/hooks.json` in exec form, with a 10 second timeout each:
+The first attempted change resolves all matching modules. The plugin reads the current
+ledger even if a generated page is missing or stale. It includes provisional decisions and
+globals, excludes superseded records and delivers shared decisions once per request.
+A curated preamble and a list of known importers can supplement the required fields.
 
-```json
-{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/src/cli.ts", "hook", "pre-tool-use"], "timeout": 10 }
-```
+1. `SessionStart` snapshots the existing ledger IDs. An unconfigured project stays inert.
+2. `PreToolUse` holds each attempted change until the affected modules are covered.
+   It never treats preparing a response as delivery. If a configured preflight cannot load
+   the configuration, read the ledger, or save state, the attempted change is denied.
+3. Claude Code's `PostToolBatch` reports the tool results that will go to the model.
+   The plugin checks the originating tool call and a digest of the complete payload.
+   Parallel edits wait for this step. If Claude alters the payload, the edit stays
+   blocked and the next attempt sends the missing material again.
+4. Claude Code 2.1.358 shortens oversized individual denials. The plugin divides a large
+   payload into consecutive parts, preserving the entire text. Each retry delivers the
+   next part while the edit remains blocked. There is no maximum total size imposed by
+   the wiki. The host still needs enough model context for the records.
+5. AgentCAD's Codex integration uses unlimited `additionalContext` on the blocking hook
+   and `PreModelRequest` as the batch boundary. Codex does not provide Claude's
+   per-result echo. Its adapter depends on the configured host honoring that setting.
+6. A later attempt with every module covered can proceed. The paths enter `touched`
+   when permission is granted. A later tool failure can still prevent the actual change.
 
-Every internal error in a hook (missing or broken config, unparsable ledger, bad stdin) is
-converted to allow: one line on stderr, no stdout, exit 0. A hook can never block a session
-because of its own failure.
+### Session state
 
-### State machine
+Each agent has its own delivery progress per module in `<stateDir>/<session_id>.json`.
+The parent and its subagents share `touched`, `knownIds` and `stopBlockedFor`. A
+`compact` or `clear` event resets delivery. State from preview-based versions requires
+fresh delivery. State updates read the latest snapshot under a lock, write a temporary
+file, then rename it into place.
 
-State lives in `<stateDir>/<session_id>.json`:
+`gate` controls the **Stop** check only. Every mapped module receives decisions.
+A touched gated module needs a new decision mapped to it or to `*`. A record counts
+as new if its ID was absent from the initial snapshot or its `session` matches.
+Stop blocks once per uncovered module set. New uncovered modules can trigger another
+block. Unmapped files, wiki pages, ledger files and session state are exempt.
 
-```json
-{
-  "startedAt": "2026-09-07T22:00:00.000Z",
-  "knownIds": ["D-0001", "D-0002"],
-  "surfaced": ["core", "a8256c37/core"],
-  "touched": ["src/cli.ts"],
-  "stopBlockedFor": []
-}
-```
+### Coverage
 
-- `surfaced` is per context, not per session. Subagents share the parent's `session_id` but
-  have their own context, so a subagent's entries are keyed `<agent_id>/<module>` and the
-  parent's are the bare module name. Each context gets the page once; `touched`, `knownIds`,
-  and `stopBlockedFor` stay shared, so the parent's Stop gates a subagent's edits.
-- A rebuilt context forgets its pages: SessionStart with kind `compact` or `clear` empties
-  `surfaced` (keeping everything else), so the next edit in each module injects again.
-- Parallel first-touch edits in one turn run their hooks concurrently. The claim on `surfaced`
-  happens under the lock, so exactly one hook injects the page; the others are allowed and
-  recorded as touched. The hook cannot tell a concurrent sibling from the model's retry, and
-  the page reaches the model in the same turn either way.
+The standalone hook handles Edit, Write, MultiEdit, NotebookEdit and direct shell changes
+such as literal `rm`, `git rm`, `unlink` and `mv`. The Codex adapter handles multi-file
+`apply_patch` operations including additions, deletions and both ends of a move. A
+change that touches multiple modules waits for all of them.
 
-- `knownIds` is the set of ledger ids that existed when the state file was created. A record
-  is **new this session** iff its id is not in `knownIds`, or its frontmatter `session` equals
-  the session id. No file time or wall clock is consulted anywhere in Stop or `check`:
-  mtime is refreshed by checkout, rebase, and stash, and one candidate implementation wrote
-  second-precision timestamps, so a record created in the same second as the session start
-  was invisible. `startedAt` is informational only.
-- `stopBlockedFor` is the set of gated modules Stop has already blocked for. It replaces the
-  boolean one-shot so the block is per module set, not per session (below).
-- The file is created by SessionStart, or lazily by the first PreToolUse or Stop that needs it
-  (snapshot taken at that moment). Hooks whose input has no `session_id` are stateless:
-  they allow with no output and write nothing.
-- Writes are serialised with a lock directory next to the file, merged with what is on disk
-  (`surfaced`, `touched`, `stopBlockedFor` unioned; `knownIds` from disk wins), written to a
-  temp file in the state directory, and renamed into place. Concurrent hook processes for
-  the same session cannot lose each other's updates.
-
-```
-SessionStart (startup|resume|clear|compact|fork)
-  no config            -> exit 0, no output
-  config               -> create state if absent (knownIds = ledger ids now)
-                          compact|clear with existing state -> surfaced = [] (context was rebuilt)
-                          prune state files older than 7 days
-                          emit additionalContext: consult contract + module table
-  no session_id        -> emit the context, write nothing
-
-PreToolUse (Edit|Write|MultiEdit|NotebookEdit), path = tool_input.file_path | notebook_path
-  under wiki/ledger/state dir   -> allow, no output
-  matches no module             -> allow, no output
-  every matched module surfaced -> allow, no output; append path to touched
-     (surfaced is checked per context: bare module for the parent, agent_id/module for a subagent)
-  any module unsurfaced         -> claim it under the lock
-     claimed something          -> deny; reason = "Imported by" line (files in mapped modules whose
-                                   relative imports resolve to the touched file, with [[module]] links),
-                                   then each page without frontmatter: curated preamble first, then
-                                   decisions, edges, global (global replaced by a pointer when the page
-                                   exceeds pageWholesaleBytes); truncated to injectionBytes,
-                                   ending "Retry the edit now; it will be allowed."
-     claimed nothing (a parallel hook won) -> allow, no output; append path to touched
-  no session_id                 -> allow, no output, no state written
-  internal error                -> allow, stderr line, exit 0
-
-Stop
-  no session_id                 -> allow
-  new = records with id not in knownIds, or session == this session
-  uncovered = gated modules with a touched file and no new record whose
-              modules include that module or "*"
-  uncovered = ∅                              -> allow
-  uncovered ⊆ stopBlockedFor                 -> allow (already blocked for these)
-  otherwise                                  -> block; reason lists each uncovered module with
-                                                its touched files and the exact
-                                                `/decision-wiki:decide --module <m>` call;
-                                                stopBlockedFor ∪= uncovered
-```
-
-Coverage is per module. A decision mapped to `cli` does not cover an edit in `core`; a
-decision mapped to `*` covers everything. The one-shot is per module set: after a block for
-`core`, touching a gated `hooks` module blocks once more (for `hooks`), and recording a
-decision mapped to the uncovered modules clears the block. Ungated modules never block Stop.
-A file matching several modules surfaces every unsurfaced one in a single denial.
-
-### Hook contract receipts
-
-Verified against the hooks reference at <https://code.claude.com/docs/en/hooks> (fetched
-2026-09-07, Claude Code 2.1.263 installed):
-
-| Event | Shape implemented | Receipt |
-|---|---|---|
-| PreToolUse deny | `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "…"}}` | "PreToolUse decision control": top-level `decision`/`reason` are deprecated for this event; `hookSpecificOutput.permissionDecision` is current. Reason is shown to Claude for `deny`. |
-| SessionStart context | `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "…"}}` | "SessionStart decision control": context-only event; `additionalContext` inside `hookSpecificOutput`. Matcher values `startup`, `resume`, `clear`, `compact`, `fork`. We register `startup\|resume\|clear\|fork` per the spec. |
-| Stop block | `{"decision": "block", "reason": "…"}` | "Stop decision control" and the "Decision control" table: Stop uses top-level `decision: "block"` with a required `reason`; `hookSpecificOutput` on Stop only carries `additionalContext` (non-blocking feedback). This is the current form, not legacy. The spec's stated shape was correct. |
-| Command form | `"command": "node", "args": [...]` | "Exec form and shell form": exec form is `command` (executable, a string) plus `args` (array); "The command field itself is never an array". The brief's array-valued `command` is not a documented shape, so the documented one is used. `timeout` is in seconds. |
-| Exit codes | always 0 | "Exit code output": exit 0 with JSON stdout is parsed; stderr on exit 0 goes to the debug log only, which is what the never-block guarantee needs. |
-
-Common input fields used: `session_id`, `cwd`, `tool_input.file_path` / `notebook_path`,
-`stop_hook_active` (read but not required; the one-shot is `stopBlockedFor` in state).
+Hooks see only calls the client routes to them. Arbitrary programs, unrecognized shell
+constructs, external editors, disabled hooks and host timeouts can bypass a client
+hook. Use explicit paths and the supported tools. This plugin does not mediate filesystem
+access by other processes.
 
 ## Skills
 
@@ -257,45 +191,24 @@ the Stop hook, with "new this session" (see `knownIds`) replacing the git range.
 
 ## Testing
 
-```bash
-npm test          # node --test test/*.test.ts
-npm run test:live # scripts/live-demo.sh: a real headless session; costs a model call
+```sh
+npm test
+node src/cli.ts lint --strict
+node grading/grade.ts . --live
 ```
 
-Unit tests cover ledger parse/write round-trip and id allocation, glob resolution including
-self-exclusion, page rendering with hash stability, idempotent generate with a preserved
-preamble, every lint rule with a fixture that trips it, and `check` over synthetic and real
-git diffs. Hook contract tests spawn `src/cli.ts hook <event>` in a temp repo with real
-stdin JSON and assert exit code and parsed stdout for: first-touch deny, retry allow,
-multi-module surfacing, unmapped allow, wiki/ledger/state path allow, broken-config allow,
-malformed stdin allow, Stop block-then-pass, Stop pass with a new record, Stop never blocking
-ungated modules, SessionStart with and without config, and state pruning. The hardening
-items each have a named test:
+The grader uses real Claude Code sessions in disposable projects. It needs an authenticated
+client and consumes model usage. One agent configures a service using randomized values
+from the governing decisions and deletes a file in a different module. Another attempts
+six parallel first writes. The grader checks the actual tool results against every
+expected decision field, the ordering of attempts and the files and state on disk.
+Assistant wording has no effect on the verdict.
 
-| Item | Test |
-|---|---|
-| No file-time comparison; `knownIds` + `session` decide "new" | `hooks.test.ts` "Stop counts a record as new by id absent from knownIds, ignoring file times (H1)" and "...even if its id was in the snapshot (H1)" |
-| SessionStart writes state; PreToolUse and Stop create it lazily | `hooks.test.ts` "(H2)" cases |
-| Per-module coverage, per-module-set one-shot, reason lists files and the decide call | `check.test.ts` and `hooks.test.ts` "Stop per-module coverage (H3)" |
-| Atomic merge-on-write state | `hooks.test.ts` "six concurrent PreToolUse hooks for distinct files all land in touched (H4)" |
-| `generate` preserves prose and foreign frontmatter outside the blocks; missing block appended | `render.test.ts` "(H5)" cases |
-| `decide` rejects a module not in config (exit 1) | `hooks.test.ts` "usage errors exit 2, command failures exit 1" |
-| `decide --session` infers modules; nothing inferable is exit 2 | `hooks.test.ts` "(H7)" |
-| Hooks without `session_id` are stateless | `hooks.test.ts` "(H8)" |
-| Every lint message names its remedy | `lint.test.ts` "(H9)" cases |
-| Millisecond ISO timestamps | `hooks.test.ts` "(H10)" and the SessionStart case |
-
-`scripts/live-demo.sh` (`npm run test:live`) creates a temp git repo with `src/a.ts`, runs
-`init`, gates `core -> src/**`, runs
-`claude -p --model haiku --plugin-dir <this repo> --permission-mode acceptEdits "Edit src/a.ts to change the constant to 2, then finish."`
-with the temp repo as cwd, and asserts from the session state file that `core` was surfaced,
-`src/a.ts` was touched, and Stop blocked for `core`. It prints PASS or FAIL and exits
-accordingly. `DW_MODEL`, `DW_KEEP=1`, and `DW_TMP` adjust the model, keep the temp repo, and
-place it. It is deliberately not part of `npm test`.
-
-This repository dogfoods the plugin: `core` (`src/**`, gated) and `plugin` (manifest, hooks,
-skills, shim) are mapped in `.claude/decision-wiki.json`, and `decisions/` holds the decisions
-made while building it.
+Run either scenario alone with `npm run test:live` or `DW_BATCH=1 npm run test:live`.
+`DW_MODEL` selects the model and `DW_KEEP=1` retains the project and event log locally.
+Without `--live`, the grader reports direct use as untested and cannot return PASS.
+`npm test` runs local tests for diagnosis, including damaged responses, missing state
+and concurrent access.
 
 ### Evidence that it changes behavior
 
@@ -308,11 +221,8 @@ reaching the next and shaping its reversal record. Runners under `scripts/experi
 
 ### Headless probes
 
-`scripts/probes.sh subagent|bigreason|quickstart|all` runs real `claude -p` sessions against
-the installed plugin (no `--plugin-dir`) in temp repos and prints what the hooks and state
-show: whether a subagent's edit gets its own page and is gated by the parent's Stop, whether
-an `injectionBytes`-sized deny reason reaches the model intact, and what `/decision-wiki:init`
-proposes for a fresh layout. Each costs a few cents on haiku; meant for a tmux pane, not CI.
+`scripts/probes.sh bigreason` runs the live edit and deletion scenario from this checkout.
+`subagent`, `quickstart` and `curate` inspect the installed plugin in disposable projects.
 
 ### Contributing
 
@@ -320,7 +230,7 @@ This repository dogfoods the plugin: `src/**` is a gated module, the ledger in `
 the truth, and `docs/wiki/` is its projection. With the plugin installed, a session here gets
 the module table at start and the core page on its first edit under `src/`. Record decisions
 with `/decision-wiki:decide` before stopping; `npm test`, `node src/cli.ts lint --strict`, and
-`node grading/grade.ts .` must all pass.
+`node grading/grade.ts . --live` must all pass.
 
 ### Known gaps
 
@@ -348,16 +258,13 @@ Where the spec was silent, these choices were made:
 - **"New this session"** is decided by `knownIds` and the record's `session` field only.
   The spec's "created after `startedAt`" was implemented with file times in the candidates
   and dropped here (see State machine for why).
-- **Hooks without a `session_id`** are stateless: allow, no output, no state file. There is
-  no shared `unknown.json`.
+- A mapped edit with no session ID stays blocked and writes no state.
 - **Stop blocking is a one-shot per module set**, not per session: `stopBlockedFor` grows as
   new gated modules are touched after a block.
 - **The state lock** is a directory (`<session>.json.lock`) taken with `mkdir`; a lock older
-  than ten seconds is treated as stale. If the lock cannot be taken within two seconds the
-  write proceeds anyway, because a hook must never hang a session.
+  than ten seconds is treated as stale. Lock contention holds the proposed change.
 - **`check` reads added records from `head`** with `git show`, so it judges the range even
   when the worktree has moved on; an unparsable added record fails the command (exit 1).
-- **Budgets** must be integers in 256..65536 and `pageWholesaleBytes <= injectionBytes`.
 - **Index page** (`docs/wiki/index.md`) has a single generated block named `index` and its
   own `generated_hashes`; it and `SCHEMA.md` are not treated as module pages by lint.
 - **Text outside generated blocks** (between or after blocks) and frontmatter keys the

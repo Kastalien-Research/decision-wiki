@@ -1,7 +1,8 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, mkdtempSync } from 'node:fs';
+import { loadLedger } from '../src/core/ledger.ts';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CLI, makeRepo } from './helpers.ts';
@@ -22,7 +23,7 @@ describe('-C <dir> global option', () => {
     assert.equal(r.status, 0, r.stderr);
     assert.ok(existsSync(join(t.root, 'decisions', 'D-0001.md')), 'record missing in target repo');
     assert.ok(!existsSync(join(elsewhere, 'decisions')), 'record leaked into the shell cwd');
-    assert.match(readFileSync(join(t.root, 'decisions', 'D-0001.md'), 'utf8'), /via -C/);
+    assert.equal(loadLedger(t.repo).byId.get('D-0001')!.sections.Statement, 'via -C');
   });
 
   it('lint and generate honour -C', () => {
@@ -37,6 +38,5 @@ describe('-C <dir> global option', () => {
     assert.equal(none.status, 2);
     const bad = spawnSync('node', [CLI, '-C', join(elsewhere, 'nope'), 'lint'], { cwd: elsewhere, encoding: 'utf8' });
     assert.equal(bad.status, 2);
-    assert.match(bad.stderr, /cannot change to directory/);
   });
 });

@@ -31,7 +31,7 @@ Replace only the preamble (keep the frontmatter and every generated block byte-f
 - Mention superseded decisions only as history ("originally X [D-0001], replaced by [D-0004]").
 - Never write the literal marker text (`<!-- BEGIN GENERATED:` or `<!-- END GENERATED:`)
   inside the preamble.
-- Keep it under roughly 40 lines; the page is injected into sessions and has a byte budget.
+- Keep the preamble concise. The hook supplies every governing statement, rationale and reversal condition separately.
 
 ## Verify
 

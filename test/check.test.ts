@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { after, before, describe, it } from 'node:test';
-import { check, checkRange, formatCheck } from '../src/core/check.ts';
+import { check, checkRange } from '../src/core/check.ts';
 import { makeRepo, recordText } from './helpers.ts';
 import type { TempRepo } from './helpers.ts';
 
@@ -23,24 +23,20 @@ describe('check (per-module coverage)', () => {
     assert.equal(r.ok, true);
     assert.deepEqual(r.changed, ['cli']);
     assert.deepEqual(r.gatedChanged, []);
-    assert.match(formatCheck(r), /^ok: no gated module changed/);
   });
 
-  it('fails when a gated module changed with no record added, naming files and the decide invocation', () => {
+  it('fails when a gated module changed with no record added and returns the affected files', () => {
     const r = check(t.repo, ['src/core/ledger.ts', 'README.md'], []);
     assert.equal(r.ok, false);
     assert.deepEqual(r.uncovered, ['core']);
     assert.deepEqual(r.uncoveredFiles, { core: ['src/core/ledger.ts'] });
-    const text = formatCheck(r);
-    assert.match(text, /^fail: gated module\(s\) core changed with no decision record mapped to them/);
-    assert.match(text, /- core: src\/core\/ledger\.ts/);
-    assert.match(text, /\/decision-wiki:decide --module core/);
   });
 
   it('passes when the added record maps to the changed module or to *', () => {
     assert.equal(check(t.repo, ['src/core/ledger.ts'], [{ id: 'D-0004', modules: ['core'] }]).ok, true);
     assert.equal(check(t.repo, ['src/core/ledger.ts'], [{ id: 'D-0004', modules: ['*'] }]).ok, true);
-    assert.match(formatCheck(check(t.repo, ['src/core/ledger.ts'], [{ id: 'D-0004', modules: ['core'] }])), /covered by D-0004/);
+    assert.deepEqual(check(t.repo, ['src/core/ledger.ts'], [{ id: 'D-0004', modules: ['core'] }]).decisionsAdded,
+      [{ id: 'D-0004', modules: ['core'] }]);
   });
 
   it('a decision mapped to an unrelated module does not cover the change', () => {

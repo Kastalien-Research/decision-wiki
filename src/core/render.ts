@@ -5,7 +5,7 @@ import { formatImporters, importersOf } from './deps.ts';
 import { formatFrontmatter, splitDocument } from './frontmatter.ts';
 import type { Frontmatter } from './frontmatter.ts';
 import type { DecisionRecord, Ledger } from './ledger.ts';
-import { GLOBAL_MODULE, contentHash, globalRecords, isGoverning, loadLedger, recordsForModule, updateIndex } from './ledger.ts';
+import { GLOBAL_MODULE, contentHash, globalRecords, governing, isGoverning, loadLedger, recordsForModule, updateIndex } from './ledger.ts';
 
 export const MODULE_BLOCKS = ['decisions', 'edges', 'global'] as const;
 export const INDEX_BLOCKS = ['index'] as const;
@@ -81,7 +81,7 @@ export function renderDecision(rec: DecisionRecord, ledger: Ledger): string {
   if (rec.provisional) meta.push('Provisional');
   if (rec.session) meta.push(`Session: ${rec.session}`);
   const lines = [
-    `### [${rec.id}] ${firstLine(rec.sections.Statement)}`,
+    `### [${rec.id}] ${rec.sections.Statement}`,
     '',
     `_${meta.join(' · ')}_`,
     '',
@@ -231,38 +231,55 @@ export function generate(repo: Repo, now: Date = new Date()): string[] {
 
 // ---- injection text for the PreToolUse hook ---------------------------------
 
-export function renderInjection(repo: Repo, ledger: Ledger, modules: string[], now: Date, touchedRel?: string): string {
-  const { injectionBytes, pageWholesaleBytes } = repo.config.budgets;
+/**
+ * The wiki is a projection. Never use its generated blocks as proof of the current
+ * decisions, or the single-line page heading as a substitute for a full statement.
+ */
+export function renderContext(repo: Repo, ledger: Ledger, modules: string[], touchedRel?: string): string {
   const parts: string[] = [];
-  // What else leans on the file being edited, in module vocabulary, ahead of the pages.
   if (touchedRel) {
     const line = formatImporters(touchedRel, importersOf(repo, touchedRel));
-    if (line !== '') parts.push(line);
+    if (line) parts.push(line);
   }
-  for (const module of modules) {
-    const rel = `${repo.config.paths.wikiDir}/${module}.md`;
-    const p = modulePagePath(repo, module);
-    const page = existsSync(p) ? readFileSync(p, 'utf8') : renderModulePage(repo, ledger, module, null, now).text;
-    const header = `# Decision context for module "${module}" (${rel})\n\n`;
-    // Never send frontmatter (hashes and timestamps are noise to the model). The curated preamble
-    // is the synthesis, so it always leads; the generated blocks follow in order. Over the
-    // wholesale budget, the global block is replaced by a pointer and the byte cap trims the tail.
-    const parsed = parsePage(page);
-    const preamble = parsed.preamble.replace(/^#\s[^\n]*\n/, '').trim();
-    const wholesale = Buffer.byteLength(page) <= pageWholesaleBytes;
-    const blocks = MODULE_BLOCKS.filter((b) => wholesale || b !== 'global')
-      .map((b) => (parsed.blocks.get(b) ?? '').trim())
-      .filter((s) => s !== '');
-    if (!wholesale && (parsed.blocks.get('global') ?? '').trim() !== '') blocks.push(`_Global decisions omitted for size; read ${rel} for them._`);
-    parts.push(header + [preamble, ...blocks].filter((s) => s !== '').join('\n\n'));
+  const current = governing(ledger);
+  const seen = new Set<string>();
+  function append(record: DecisionRecord) {
+    if (seen.has(record.id)) return;
+    seen.add(record.id);
+    const { Statement, Rationale, 'Reversal conditions': reversal } = record.sections;
+    const label = record.provisional ? ' (provisional)' : '';
+    parts.push([
+      `### [${record.id}] ${Statement}`,
+      `_Applies to: ${record.modules.join(', ')}${label}_`,
+      section('Rationale', Rationale),
+      section('Reversal conditions', reversal),
+      '---',
+    ].join('\n\n'));
   }
-  const tail = '\n\nRetry the edit now; it will be allowed.';
-  let text = parts.join('\n\n---\n\n');
-  const limit = injectionBytes - Buffer.byteLength(tail);
-  if (Buffer.byteLength(text) > limit) {
-    const marker = `\n\n[truncated to ${injectionBytes} bytes; read ${modules.map((m) => `${repo.config.paths.wikiDir}/${m}.md`).join(', ')} for the rest]`;
-    const buf = Buffer.from(text);
-    text = buf.subarray(0, Math.max(0, limit - Buffer.byteLength(marker))).toString('utf8').replace(/�+$/, '') + marker;
+  for (const name of new Set(modules)) {
+    const path = modulePagePath(repo, name);
+    const page = existsSync(path) ? parsePage(readFileSync(path, 'utf8')) : null;
+    parts.push(`# Decision context for module "${name}" (${repo.config.paths.wikiDir}/${name}.md)`);
+    // A page may predate a supersession. Omit stale prose rather than presenting
+    // an earlier decision as current. A missing page never hides ledger entries.
+    if (page && page.blocks.get('decisions') === renderDecisionsBlock(name, ledger)
+        && page.blocks.get('global') === renderGlobalBlock(ledger)) {
+      const intro = page.preamble.replace(/^#\s[^\n]*\n/, '').trim();
+      if (intro && intro !== PLACEHOLDER_PREAMBLE.trim()) parts.push(intro);
+    }
+    const local = current.filter(r => r.modules.includes(name));
+    if (!local.length) parts.push('_No module-specific decisions recorded._');
+    else if (local.every(r => seen.has(r.id))) parts.push('_All decisions for this module are included above._');
+    for (const record of local) append(record);
   }
-  return text + tail;
+  const global = current.filter(r => r.modules.includes(GLOBAL_MODULE));
+  if (global.length && modules.length) {
+    parts.push('## Global decisions');
+    for (const record of global) append(record);
+  }
+  return parts.join('\n\n');
+}
+
+export function renderInjection(repo: Repo, ledger: Ledger, modules: string[], _now: Date, touchedRel?: string): string {
+  return renderContext(repo, ledger, modules, touchedRel);
 }

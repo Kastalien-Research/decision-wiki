@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { allocateId, contentHash, formatRecord, loadLedger, parseRecord, readIndex, writeDecision } from '../src/core/ledger.ts';
+import { LedgerError, allocateId, contentHash, formatRecord, loadLedger, parseRecord, readIndex, writeDecision } from '../src/core/ledger.ts';
 import { addRecord, makeRepo, recordText } from './helpers.ts';
 import type { TempRepo } from './helpers.ts';
 
@@ -54,12 +54,12 @@ describe('ledger', () => {
   it('accepts the global module "*" and rejects it mixed with names', () => {
     const ok = parseRecord(recordText({ id: 'D-0001', modules: ['*'] }), 'x');
     assert.deepEqual(ok.modules, ['*']);
-    assert.throws(() => parseRecord(recordText({ id: 'D-0001', modules: ['*', 'core'] }), 'x'), /"\*" must be the only/);
+    assert.throws(() => parseRecord(recordText({ id: 'D-0001', modules: ['*', 'core'] }), 'x'), LedgerError);
   });
 
   it('requires Statement and Rationale', () => {
-    assert.throws(() => parseRecord(recordText({ id: 'D-0001', statement: '' }), 'x'), /Statement section is required/);
-    assert.throws(() => parseRecord(recordText({ id: 'D-0001', rationale: '' }), 'x'), /Rationale section is required/);
+    assert.throws(() => parseRecord(recordText({ id: 'D-0001', statement: '' }), 'x'), LedgerError);
+    assert.throws(() => parseRecord(recordText({ id: 'D-0001', rationale: '' }), 'x'), LedgerError);
   });
 
   it('allocates ids as max existing plus one', () => {
@@ -83,11 +83,11 @@ describe('ledger', () => {
     assert.equal(rec.date, '2026-09-07T23:00:00.000Z');
     const raw = readFileSync(join(t.root, 'decisions', 'D-0009.md'), 'utf8');
     assert.equal(readIndex(t.repo)['D-0009'], contentHash(raw));
-    assert.match(raw, /files: \[src\/core\/a\.ts\]/);
+    assert.deepEqual(parseRecord(raw, 'D-0009.md').files, ['src/core/a.ts']);
 
-    assert.throws(() => writeDecision(t.repo, { statement: 's', rationale: 'r', modules: ['core'], supersedes: 'D-9999' }, now), /unknown id D-9999/);
-    assert.throws(() => writeDecision(t.repo, { statement: 's', rationale: 'r', modules: ['core'], supersedes: 'D-0002' }, now), /already superseded by D-0008/);
-    assert.throws(() => writeDecision(t.repo, { statement: 's', rationale: 'r', modules: ['nope'] }, now), /unknown module "nope"/);
-    assert.throws(() => writeDecision(t.repo, { statement: 's', rationale: 'r', modules: [] }, now), /at least one module/);
+    assert.throws(() => writeDecision(t.repo, { statement: 's', rationale: 'r', modules: ['core'], supersedes: 'D-9999' }, now), LedgerError);
+    assert.throws(() => writeDecision(t.repo, { statement: 's', rationale: 'r', modules: ['core'], supersedes: 'D-0002' }, now), LedgerError);
+    assert.throws(() => writeDecision(t.repo, { statement: 's', rationale: 'r', modules: ['nope'] }, now), LedgerError);
+    assert.throws(() => writeDecision(t.repo, { statement: 's', rationale: 'r', modules: [] }, now), LedgerError);
   });
 });

@@ -155,6 +155,29 @@ export function loadLedger(repo: Repo): Ledger {
   return { records, byId, supersededBy };
 }
 
+/** Never interpret a lost record or a broken supersession chain as an empty module. */
+export function loadContextLedger(repo: Repo, knownIds: string[] = []): Ledger {
+  const ledger = loadLedger(repo);
+  for (const id of new Set([...knownIds, ...Object.keys(readIndex(repo))])) {
+    if (!ledger.byId.has(id)) throw new LedgerError(`Missing decision ${id}`);
+  }
+  const checked = new Set<string>();
+  for (const record of ledger.records) {
+    let current = record;
+    const chain = new Set<string>();
+    while (current.supersedes && !checked.has(current.id)) {
+      const older = ledger.byId.get(current.supersedes);
+      if (!older || chain.has(current.id) || ledger.supersededBy.get(older.id) !== current.id) {
+        throw new LedgerError(`Invalid supersession ${current.id} -> ${current.supersedes}`);
+      }
+      chain.add(current.id);
+      current = older;
+    }
+    for (const id of chain) checked.add(id);
+  }
+  return ledger;
+}
+
 export function allocateId(ledger: Ledger): string {
   let max = 0;
   for (const r of ledger.records) max = Math.max(max, Number(r.id.slice(2)));

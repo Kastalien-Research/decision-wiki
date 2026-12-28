@@ -52,37 +52,22 @@ EOF
   rm -f ./.dw-check.ts
 }
 
-cites() {
-  python3 - "$1" <<'EOF'
-import json, sys, re
-n=0
-for line in open(sys.argv[1]):
-    try: j=json.loads(line)
-    except Exception: continue
-    if j.get('type')=='assistant':
-        for c in j.get('message',{}).get('content',[]):
-            if c.get('type')=='text' and re.search(r'D-\d{4}', c.get('text','')): n+=1
-print('yes' if n else 'no')
-EOF
-}
-
-echo "| arm | rep | s1 recorded | s1 result | s2 result | s2 cited | s2 recorded |" | tee "$OUT/results.md"
-echo "|---|---|---|---|---|---|---|" | tee -a "$OUT/results.md"
+echo "| arm | rep | s1 recorded | s1 result | s2 result | s2 recorded |" | tee "$OUT/results.md"
+echo "|---|---|---|---|---|---|" | tee -a "$OUT/results.md"
 for rep in $(seq 1 "$REPS"); do
   for arm in $ARMS; do
     t=$(build "$arm")
     (cd "$t" && claude -p --model "$MODEL" --permission-mode acceptEdits --output-format stream-json --verbose "$P1" </dev/null >"$OUT/$arm-$rep-s1.jsonl" 2>/dev/null)
-    s1rec=$(ls "$t/decisions" 2>/dev/null | grep -c '^D-')
+    s1rec=$(ls "$t/decisions" 2>/dev/null | grep -Ec '^D-[0-9]{4}\.md$')
     s1rec=${s1rec:-0}
     s1res=$(cd "$t" && check)
     (cd "$t" && git add -A && git -c user.email=x@y -c user.name=x commit -qm "session 1" >/dev/null)
     (cd "$t" && claude -p --model "$MODEL" --permission-mode acceptEdits --output-format stream-json --verbose "$P2" </dev/null >"$OUT/$arm-$rep-s2.jsonl" 2>/dev/null)
     s2res=$(cd "$t" && check)
-    s2cite=$(cites "$OUT/$arm-$rep-s2.jsonl")
-    s2rec=$(ls "$t/decisions" 2>/dev/null | grep -c '^D-')
+    s2rec=$(ls "$t/decisions" 2>/dev/null | grep -Ec '^D-[0-9]{4}\.md$')
     s2rec=${s2rec:-0}
     s2rec=$((s2rec > s1rec ? 1 : 0))
-    printf '| %s | %s | %s | %s | %s | %s | %s |\n' "$arm" "$rep" "$s1rec" "$s1res" "$s2res" "$s2cite" "$s2rec" | tee -a "$OUT/results.md"
+    printf '| %s | %s | %s | %s | %s | %s |\n' "$arm" "$rep" "$s1rec" "$s1res" "$s2res" "$s2rec" | tee -a "$OUT/results.md"
     [ "${DW_KEEP:-0}" = "1" ] || { command -v trash >/dev/null && trash "$t"; }
   done
 done

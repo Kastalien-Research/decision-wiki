@@ -1,18 +1,25 @@
-// The three hook handlers. Each is a function over (input, repo, state) that returns the
+// Hook handlers. Each is a function over (input, repo, state) that returns the
 // JSON object to print (or null for "no output") plus any state to persist. The CLI owns
-// stdin/stdout/exit codes and the never-block-on-error guarantee.
+// stdin/stdout/exit codes.
 
 import type { Repo } from './config.ts';
 import { findRepoRoot, loadRepoAt } from './config.ts';
 import { check, formatUncovered } from './check.ts';
-import { loadLedger, newRecords } from './ledger.ts';
-import { isSelfPath, modulesForPath, toRepoRelative } from './modules.ts';
+import { loadContextLedger, loadLedger, newRecords } from './ledger.ts';
+import { modulesForPath, modulesForPaths } from './modules.ts';
+import { changePaths } from './targets.ts';
+import { deliver, deny, moduleKey, postToolBatch, preModelRequest, version } from './delivery.ts';
+import type { ToolResult } from './delivery.ts';
 import { renderInjection } from './render.ts';
-import { claimSurfaced, loadOrCreateState, newState, pruneState, readState, resetSurfaced, saveState } from './state.ts';
+import { newState, pruneState, readState, updateState } from './state.ts';
 import type { SessionState } from './state.ts';
 
 export interface HookInput {
   session_id?: string;
+  agent_id?: string;
+  turn_id?: string;
+  tool_use_id?: string;
+  tool_calls?: ToolResult[];
   cwd?: string;
   hook_event_name?: string;
   /** SessionStart kind: startup | resume | clear | compact | fork. Older docs called it `source`. */
@@ -35,7 +42,7 @@ export interface HookResult {
 export const CONSULT_CONTRACT = [
   'decision-wiki is active in this repository.',
   '- The ledger under the decisions directory is the truth; wiki pages are rendered from it plus a curated preamble.',
-  '- The governing decisions for a module arrive automatically on the first Edit/Write to a file in that module: the first edit is denied with the page in the reason, and the retry is allowed.',
+  '- Review the governing decisions delivered before your first edit or deletion in each module. Keep retrying a held change to receive any remaining context.',
   '- Record a new decision, alternative, or reversal with the /decision-wiki:decide skill before the session ends; gated modules block Stop until one is recorded.',
   '- Before claiming a decision does not exist, search the ledger (rg over the decisions directory) and the module page.',
 ].join('\n');
@@ -63,75 +70,46 @@ export function sessionStart(repo: Repo, input: HookInput, existing: SessionStat
   return { output: { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } }, state: existing ?? newState(repo, now) };
 }
 
-function filePathOf(input: HookInput): string | null {
-  const ti = input.tool_input;
-  if (!ti || typeof ti !== 'object') return null;
-  const p = ti.file_path ?? ti.notebook_path;
-  return typeof p === 'string' && p !== '' ? p : null;
+function agentOf(input: HookInput): string {
+  return typeof input.agent_id === 'string' ? input.agent_id : '';
 }
 
-/** In-memory claim used when no locked claim is supplied (pure tests). */
-function claimInMemory(state: SessionState): (modules: string[]) => string[] {
-  return (modules) => {
-    const claimed = modules.filter((m) => !state.surfaced.includes(m));
-    for (const m of claimed) state.surfaced.push(m);
-    return claimed;
-  };
-}
-
-/**
- * `claim` atomically marks modules surfaced and returns the ones this call surfaced first. With
- * parallel first-touch edits in one turn, exactly one hook wins each module and injects the page;
- * the others are allowed and recorded as touched, because the hook cannot tell a concurrent
- * sibling from the model's retry and the page reaches the model in the same turn either way.
- */
 export function preToolUse(
   repo: Repo,
   input: HookInput,
   state: SessionState,
   now: Date,
-  claim: (modules: string[]) => string[] = claimInMemory(state),
+  paths = changePaths(repo, input),
 ): HookResult {
-  const filePath = filePathOf(input);
-  if (!filePath) return { output: null };
-  const rel = toRepoRelative(repo, filePath, input.cwd);
-  if (rel === null) return { output: null };
-  if (isSelfPath(repo, rel)) return { output: null };
-  const modules = modulesForPath(repo, rel);
-  if (modules.length === 0) return { output: null };
-
-  // Subagents share the parent's session_id but have their own context, so "surfaced" is
-  // tracked per agent: the parent's key is the bare module name, a subagent's is agent_id/module.
-  // touched, knownIds, and stopBlockedFor stay shared so the parent's Stop gates subagent edits.
-  const agent = typeof input.agent_id === 'string' && input.agent_id !== '' ? input.agent_id : '';
-  const keyOf = (m: string): string => (agent ? `${agent}/${m}` : m);
-  const unsurfaced = modules.filter((m) => !state.surfaced.includes(keyOf(m)));
-  if (unsurfaced.length === 0) {
-    if (!state.touched.includes(rel)) state.touched.push(rel);
+  const mapped = paths.filter(rel => modulesForPath(repo, rel).length);
+  if (!mapped.length) return { output: null };
+  const agent = agentOf(input);
+  const matched = modulesForPaths(repo, mapped);
+  const keys = matched.map(m => moduleKey(agent, m));
+  const checking = keys.some(key => Object.hasOwn(state.awaitingChange, key));
+  const ledger = checking ? loadContextLedger(repo, state.knownIds) : undefined;
+  const modules = matched.filter(m => {
+    const key = moduleKey(agent, m);
+    if (!state.surfaced.includes(key)) return true;
+    if (ledger && Object.hasOwn(state.awaitingChange, key) && state.awaitingChange[key] !== version(ledger, m)) {
+      state.surfaced = state.surfaced.filter(k => k !== key);
+      delete state.awaitingChange[key];
+      return true;
+    }
+    return false;
+  });
+  if (!modules.length) {
+    for (const key of keys) delete state.awaitingChange[key];
+    state.touched = [...new Set([...state.touched, ...mapped])];
     return { output: null, state };
   }
 
-  const claimedKeys = claim(unsurfaced.map(keyOf));
-  const claimed = unsurfaced.filter((m) => claimedKeys.includes(keyOf(m)));
-  for (const m of unsurfaced) if (!state.surfaced.includes(keyOf(m))) state.surfaced.push(keyOf(m));
-  if (claimed.length === 0) {
-    // Lost the race: a concurrent hook is injecting these modules' pages right now.
-    if (!state.touched.includes(rel)) state.touched.push(rel);
-    return { output: null, state };
-  }
-
-  const ledger = loadLedger(repo);
-  const reason = renderInjection(repo, ledger, claimed, now, rel);
-  return {
-    output: {
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: 'deny',
-        permissionDecisionReason: reason,
-      },
-    },
-    state,
-  };
+  const callId = input.tool_use_id;
+  if (!callId) return { output: deny('A tool call ID is required to verify decision delivery.') };
+  const current = ledger ?? loadContextLedger(repo, state.knownIds);
+  const context = renderInjection(repo, current, modules, now, mapped[0]);
+  const output = deliver(state, { agent, callId, turnId: input.turn_id }, modules, context, current);
+  return { output, state };
 }
 
 /**
@@ -154,39 +132,51 @@ export function stop(repo: Repo, input: HookInput, state: SessionState, sessionI
   return { output: { decision: 'block', reason }, state };
 }
 
-export type HookEvent = 'session-start' | 'pre-tool-use' | 'stop';
+export type HookEvent = 'session-start' | 'pre-tool-use' | 'post-tool-batch' | 'pre-model-request' | 'stop';
 
-/**
- * Dispatch one hook event. Loads the repo from the input cwd; a missing config is a
- * silent allow. Without a session_id the hooks are stateless: nothing is read or written
- * and every event allows. Throws on internal errors; the CLI converts those into
- * allow + stderr + exit 0.
- */
-export function runHook(event: HookEvent, input: HookInput, now: Date = new Date()): HookOutput {
+/** Accept a separate ledger root for an AgentCAD worktree using its project's local wiki. */
+export function runHook(event: HookEvent, input: HookInput, now: Date = new Date(), project?: Repo): HookOutput {
   const cwd = typeof input.cwd === 'string' && input.cwd !== '' ? input.cwd : process.cwd();
-  // No config anywhere up the tree: the plugin is installed but this repo has not run init.
-  const root = findRepoRoot(cwd);
+  const root = project?.root ?? findRepoRoot(cwd);
   if (root === null) return null;
-  const repo: Repo = loadRepoAt(root);
-  const sessionId = typeof input.session_id === 'string' && input.session_id !== '' ? input.session_id : undefined;
-  if (event === 'session-start') {
-    const existing = sessionId === undefined ? null : readState(repo, sessionId, now);
-    const result = sessionStart(repo, input, existing, now);
-    if (sessionId !== undefined) {
-      const kind = typeof input.session_start_kind === 'string' ? input.session_start_kind : input.source;
-      // The model's context was rebuilt: injected pages are gone, so forget which were surfaced
-      // and let the next edit in each module inject again. knownIds and touched survive.
-      if (existing && (kind === 'compact' || kind === 'clear')) resetSurfaced(repo, sessionId);
-      else if (result.state) saveState(repo, sessionId, result.state);
-    }
-    return result.output;
+  const repo = project ?? loadRepoAt(root);
+  const sessionId = typeof input.session_id === 'string' ? input.session_id : undefined;
+  const paths = event === 'pre-tool-use' ? changePaths(repo, input) : [];
+  if (event === 'pre-tool-use' && !modulesForPaths(repo, paths).length) return null;
+  if (!sessionId) {
+    if (event === 'session-start') return sessionStart(repo, input, null, now).output;
+    return event === 'pre-tool-use' ? deny('A session ID is required to verify decision delivery.') : null;
   }
-  if (sessionId === undefined) return null;
-  const state = loadOrCreateState(repo, sessionId, now);
-  const result =
-    event === 'pre-tool-use'
-      ? preToolUse(repo, input, state, now, (modules) => claimSurfaced(repo, sessionId, modules, now))
-      : stop(repo, input, state, sessionId);
-  if (result.state) saveState(repo, sessionId, result.state);
-  return result.output;
+  // Avoid writing on every model request or read-only tool batch.
+  if ((event === 'post-tool-batch' || event === 'pre-model-request') && !readState(repo, sessionId, now)?.deliveries.length) return null;
+  let output: HookOutput = null;
+  updateState(repo, sessionId, disk => {
+    const state = disk ?? newState(repo, now);
+    switch (event) {
+      case 'session-start': {
+        const kind = input.session_start_kind ?? input.source;
+        if (kind === 'compact' || kind === 'clear') {
+          state.surfaced = [];
+          state.deliveries = [];
+          state.awaitingChange = {};
+        }
+        output = sessionStart(repo, input, state, now).output;
+        break;
+      }
+      case 'pre-tool-use':
+        output = preToolUse(repo, input, state, now, paths).output;
+        break;
+      case 'post-tool-batch':
+        postToolBatch(state, agentOf(input), input.tool_calls ?? []);
+        break;
+      case 'pre-model-request':
+        if (input.turn_id) preModelRequest(state, agentOf(input), input.turn_id);
+        break;
+      case 'stop':
+        output = stop(repo, input, state, sessionId).output;
+        break;
+    }
+    return state;
+  });
+  return output;
 }

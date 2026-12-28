@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { CLI, makeRepo, seed } from './helpers.ts';
+import { CLI, makeRepo, seed, runClaudeHook as runHook } from './helpers.ts';
 
 // Behaviors that follow from how Claude Code delivers context: a rebuilt context (compact, clear)
 // loses injected pages; parallel first-touch edits run their hooks concurrently; subagents share
@@ -11,10 +11,6 @@ import { CLI, makeRepo, seed } from './helpers.ts';
 
 type Run = { status: number | null; stdout: string; json: Record<string, unknown> | null };
 
-function runHook(cwd: string, event: string, input: unknown): Run {
-  const r = spawnSync('node', [CLI, 'hook', event], { cwd, input: JSON.stringify(input), encoding: 'utf8' });
-  return { status: r.status, stdout: r.stdout, json: r.stdout.trim() === '' ? null : JSON.parse(r.stdout) };
-}
 function isDeny(r: Run): boolean {
   return (r.json?.hookSpecificOutput as { permissionDecision?: string } | undefined)?.permissionDecision === 'deny';
 }
@@ -65,29 +61,33 @@ describe('parallel first-touch edits inject the page exactly once', () => {
   seed(t, [{ id: 'D-0001', modules: ['core'] }]);
   spawnSync('node', [CLI, 'generate'], { cwd: t.root });
 
-  it('six concurrent first touches: one deny with the page, five allowed and touched', async () => {
+  it('all six first touches wait for the batch, then every retry can run', async () => {
     const s = 'ctx-race';
     const files = [1, 2, 3, 4, 5, 6].map((i) => `src/core/p${i}.ts`);
     for (const f of files) t.write(f, 'export {};\n');
     const runs = await Promise.all(
       files.map(
-        (f) =>
+        (f, index) =>
           new Promise<Run>((resolve) => {
             const child = spawn('node', [CLI, 'hook', 'pre-tool-use'], { cwd: t.root });
             let out = '';
             child.stdout.on('data', (d) => (out += d));
             child.on('close', (status) => resolve({ status, stdout: out, json: out.trim() === '' ? null : JSON.parse(out) }));
-            child.stdin.end(JSON.stringify({ session_id: s, cwd: t.root, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: join(t.root, f) } }));
+            child.stdin.end(JSON.stringify({ session_id: s, tool_use_id: 'call-' + index, cwd: t.root, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: join(t.root, f) } }));
           }),
       ),
     );
     assert.ok(runs.every((r) => r.status === 0), 'all exit 0');
-    const denies = runs.filter(isDeny);
-    assert.equal(denies.length, 1, `expected exactly one deny, got ${denies.length}`);
-    assert.match(String((denies[0].json!.hookSpecificOutput as { permissionDecisionReason: string }).permissionDecisionReason), /D-0001/);
+    assert.ok(runs.every(isDeny));
     const st = stateOf(t.root, s);
-    assert.deepEqual(st.surfaced, ['core']);
-    assert.equal(st.touched.length, 5, `losers are touched: ${JSON.stringify(st.touched)}`);
+    assert.deepEqual(st.surfaced, []);
+    assert.deepEqual(st.touched, []);
+    const calls = runs.map((r, i) => ({ tool_use_id: 'call-' + i,
+      tool_response: (r.json!.hookSpecificOutput as {permissionDecisionReason: string}).permissionDecisionReason }));
+    runHook(t.root, 'post-tool-batch', { session_id: s, cwd: t.root, tool_calls: calls });
+    assert.deepEqual(stateOf(t.root, s).surfaced, ['core']);
+    for (const f of files) assert.equal(pre(t.root, s, f).stdout, '');
+    assert.deepEqual(stateOf(t.root, s).touched, files);
     const leftovers = readdirSync(join(t.root, '.claude', 'state', 'decision-wiki')).filter((n) => n.includes('.tmp') || n.endsWith('.lock'));
     assert.deepEqual(leftovers, []);
   });

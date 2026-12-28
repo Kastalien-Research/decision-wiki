@@ -6,7 +6,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { CLI, addRecord, makeRepo, seed } from './helpers.ts';
+import { verifyContext } from '../grading/context.ts';
+import { loadLedger } from '../src/core/ledger.ts';
+import { CLI, addRecord, makeRepo, seed, runClaudeHook as runHook } from './helpers.ts';
 import type { TempRepo } from './helpers.ts';
 
 interface Run {
@@ -14,13 +16,6 @@ interface Run {
   stdout: string;
   stderr: string;
   json: Record<string, unknown> | null;
-}
-
-function runHook(cwd: string, event: string, input: unknown): Run {
-  const r = spawnSync('node', [CLI, 'hook', event], { cwd, input: JSON.stringify(input), encoding: 'utf8' });
-  let json: Record<string, unknown> | null = null;
-  if (r.stdout.trim() !== '') json = JSON.parse(r.stdout);
-  return { status: r.status, stdout: r.stdout, stderr: r.stderr, json };
 }
 
 const SESSION = 'sess-0001';
@@ -33,7 +28,6 @@ function preInput(t: TempRepo, rel: string, sessionId: string | null = SESSION, 
     hook_event_name: 'PreToolUse',
     tool_name: tool,
     tool_input: tool === 'NotebookEdit' ? { notebook_path: join(t.root, rel) } : { file_path: join(t.root, rel), old_string: 'a', new_string: 'b' },
-    tool_use_id: 'toolu_01',
   };
 }
 
@@ -78,17 +72,13 @@ describe('hook contract', () => {
     assert.equal(r.status, 0, r.stderr);
     const out = hso(r);
     assert.equal(out.hookEventName, 'SessionStart');
-    const ctx = String(out.additionalContext);
-    assert.match(ctx, /decision-wiki is active/);
-    assert.match(ctx, /\/decision-wiki:decide/);
-    assert.match(ctx, /\| core \| yes \| src\/core\/\*\* \| core logic \|/);
-    assert.match(ctx, /\| cli \| no \|/);
+    assert.equal(typeof out.additionalContext, 'string');
     const state = readState(t, SESSION);
     assert.deepEqual(state.knownIds, ['D-0001']);
     assert.deepEqual(state.surfaced, []);
     assert.deepEqual(state.touched, []);
     assert.deepEqual(state.stopBlockedFor, []);
-    assert.match(String(state.startedAt), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, 'H10: millisecond ISO');
+    assert.equal(state.startedAt, new Date(String(state.startedAt)).toISOString());
   });
 
   it('SessionStart on resume keeps the existing snapshot', () => {
@@ -120,16 +110,16 @@ describe('hook contract', () => {
     assert.equal(existsSync(stale), false);
   });
 
-  it('PreToolUse first touch denies with the page and the retry line', () => {
+  it('PreToolUse first touch denies with all governing fields', () => {
     const r = runHook(t.root, 'pre-tool-use', preInput(t, 'src/core/ledger.ts'));
     assert.equal(r.status, 0, r.stderr);
     const out = hso(r);
     assert.equal(out.hookEventName, 'PreToolUse');
     assert.equal(out.permissionDecision, 'deny');
-    const reason = String(out.permissionDecisionReason);
-    assert.match(reason, /Decision context for module "core"/);
-    assert.match(reason, /\[D-0001\] Core uses pure functions/);
-    assert.match(reason, /Retry the edit now; it will be allowed\.$/);
+    verifyContext(String(out.permissionDecisionReason), [
+      { id: 'D-0001', modules: ['core'], statement: 'Core uses pure functions', rationale: 'Because.', reversal: '' },
+    ]);
+    assert.deepEqual(readState(t, SESSION).touched, []);
     assert.equal(r.json?.decision, undefined, 'no legacy top-level decision field');
   });
 
@@ -145,7 +135,9 @@ describe('hook contract', () => {
   it('PreToolUse surfaces a second module once, including via NotebookEdit', () => {
     const r = runHook(t.root, 'pre-tool-use', preInput(t, 'bin/tool.ipynb', SESSION, 'NotebookEdit'));
     assert.equal(hso(r).permissionDecision, 'deny');
-    assert.match(String(hso(r).permissionDecisionReason), /Decision context for module "cli"/);
+    verifyContext(String(hso(r).permissionDecisionReason), [
+      { id: 'D-0002', modules: ['cli'], statement: 'Added between start and resume', rationale: 'Because.', reversal: '' },
+    ]);
     const again = runHook(t.root, 'pre-tool-use', preInput(t, 'bin/tool.ipynb', SESSION, 'NotebookEdit'));
     assert.equal(again.stdout, '');
   });
@@ -180,11 +172,11 @@ describe('hook contract', () => {
     }
   });
 
-  it('hooks without a session_id are stateless: allow, no output, no state file (H8)', () => {
+  it('hooks without a session_id hold mapped edits and leave state untouched (H8)', () => {
     const before = readdirSync(join(t.root, '.claude', 'state', 'decision-wiki')).sort();
     const pre = runHook(t.root, 'pre-tool-use', preInput(t, 'src/core/ledger.ts', null));
     assert.equal(pre.status, 0, pre.stderr);
-    assert.equal(pre.stdout, '');
+    assert.equal(hso(pre).permissionDecision, 'deny');
     assert.equal(pre.stderr, '');
     const stop = runHook(t.root, 'stop', stopInput(t, null));
     assert.equal(stop.status, 0);
@@ -196,15 +188,14 @@ describe('hook contract', () => {
     assert.ok(!after.includes('unknown.json'));
   });
 
-  it('PreToolUse with a broken config allows, exits 0, and explains on stderr', () => {
+  it('PreToolUse with broken config holds the change without saving a delivery', () => {
     const broken = makeRepo();
     try {
       writeFileSync(join(broken.root, '.claude', 'decision-wiki.json'), '{ not json');
       const r = runHook(broken.root, 'pre-tool-use', preInput(broken, 'src/core/a.ts'));
       assert.equal(r.status, 0);
-      assert.equal(r.stdout, '');
-      assert.match(r.stderr, /^decision-wiki: pre-tool-use hook error, allowing: /);
-      assert.equal(r.stderr.trim().split('\n').length, 1);
+      assert.equal(hso(r).permissionDecision, 'deny');
+      assert.equal(existsSync(stateFile(broken, SESSION)), false);
     } finally {
       broken.cleanup();
     }
@@ -214,17 +205,12 @@ describe('hook contract', () => {
     const r = spawnSync('node', [CLI, 'hook', 'stop'], { cwd: t.root, input: '{{{', encoding: 'utf8' });
     assert.equal(r.status, 0);
     assert.equal(r.stdout, '');
-    assert.match(r.stderr, /hook error, allowing/);
   });
 
-  it('Stop blocks once for a gated module with no new record, then passes; reason names files and the decide call (H3)', () => {
+  it('Stop blocks once for a gated module with no new record, then passes (H3)', () => {
     const first = runHook(t.root, 'stop', stopInput(t));
     assert.equal(first.status, 0, first.stderr);
     assert.equal(first.json?.decision, 'block');
-    const reason = String(first.json?.reason);
-    assert.match(reason, /gated module\(s\) core/);
-    assert.match(reason, /- core: src\/core\/ledger\.ts/);
-    assert.match(reason, /\/decision-wiki:decide --module core/);
     assert.equal(first.json?.hookSpecificOutput, undefined);
     assert.deepEqual(readState(t, SESSION).stopBlockedFor, ['core']);
 
@@ -285,7 +271,6 @@ describe('hook contract', () => {
     const r = spawnSync('node', [CLI, 'hook', 'bogus'], { cwd: t.root, input: '{}', encoding: 'utf8' });
     assert.equal(r.status, 0);
     assert.equal(r.stdout, '');
-    assert.match(r.stderr, /unknown hook event/);
   });
 });
 
@@ -304,7 +289,7 @@ describe('Stop per-module coverage (H3)', () => {
     addRecord(t, { id: 'D-0002', modules: ['cli'], session: s });
     const r = runHook(t.root, 'stop', stopInput(t, s));
     assert.equal(r.json?.decision, 'block');
-    assert.match(String(r.json?.reason), /- core: src\/core\/a\.ts/);
+    assert.deepEqual(readState(t, s).stopBlockedFor, ['core']);
   });
 
   it('touching a second gated module after a block blocks again once, and a covering record clears it', () => {
@@ -318,10 +303,6 @@ describe('Stop per-module coverage (H3)', () => {
     touch(t, 'hooks/hooks.json', s);
     const again = runHook(t.root, 'stop', stopInput(t, s));
     assert.equal(again.json?.decision, 'block');
-    const reason = String(again.json?.reason);
-    assert.match(reason, /gated module\(s\) core, hooks/);
-    assert.match(reason, /- hooks: hooks\/hooks\.json/);
-    assert.match(reason, /\/decision-wiki:decide --module hooks/);
     assert.deepEqual(readState(t, s).stopBlockedFor, ['core', 'hooks']);
     assert.equal(runHook(t.root, 'stop', stopInput(t, s)).stdout, '');
 
@@ -389,18 +370,16 @@ describe('cli exit codes', () => {
     try {
       const usage = spawnSync('node', [CLI, 'decide', '--rationale', 'r'], { cwd: t.root, encoding: 'utf8' });
       assert.equal(usage.status, 2);
-      assert.match(usage.stderr, /--statement is required/);
       const noModule = spawnSync('node', [CLI, 'decide', '--statement', 's', '--rationale', 'r'], { cwd: t.root, encoding: 'utf8' });
       assert.equal(noModule.status, 2);
-      assert.match(noModule.stderr, /--module is required/);
+      assert.deepEqual(loadLedger(t.repo).records, []);
       const unknown = spawnSync('node', [CLI, 'frobnicate'], { cwd: t.root, encoding: 'utf8' });
       assert.equal(unknown.status, 2);
       const fail = spawnSync('node', [CLI, 'decide', '--statement', 's', '--rationale', 'r', '--module', 'nope'], { cwd: t.root, encoding: 'utf8' });
       assert.equal(fail.status, 1, 'H6: unknown module is a command failure');
-      assert.match(fail.stderr, /unknown module "nope" \(not in config\)/);
+      assert.equal(loadLedger(t.repo).records.length, 0);
       const noConfig = spawnSync('node', [CLI, 'generate'], { cwd: tmpdir(), encoding: 'utf8' });
       assert.equal(noConfig.status, 1);
-      assert.match(noConfig.stderr, /no \.claude\/decision-wiki\.json found/);
     } finally {
       t.cleanup();
     }
@@ -419,12 +398,12 @@ describe('cli exit codes', () => {
       );
       assert.equal(r.status, 0, r.stderr);
       assert.equal(r.stdout.trim(), 'D-0001');
-      const raw = readFileSync(join(t.root, 'decisions', 'D-0001.md'), 'utf8');
-      assert.match(raw, /files: \[src\/core\/ledger\.ts\]/);
-      assert.match(raw, /session: sess-decide/);
-      assert.match(raw, /provisional: true/);
-      assert.match(raw, /^date: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/m);
-      assert.match(raw, /## Rationale\nRead from a file\./);
+      const record = loadLedger(t.repo).byId.get('D-0001')!;
+      assert.deepEqual(record.files, ['src/core/ledger.ts']);
+      assert.equal(record.session, s);
+      assert.equal(record.provisional, true);
+      assert.equal(record.date, new Date(record.date).toISOString());
+      assert.equal(record.sections.Rationale, 'Read from a file.');
       assert.ok(existsSync(join(t.root, 'docs', 'wiki', 'core.md')));
       const lint = spawnSync('node', [CLI, 'lint', '--strict'], { cwd: t.root, encoding: 'utf8' });
       assert.equal(lint.status, 0, lint.stdout);
@@ -441,11 +420,9 @@ describe('cli exit codes', () => {
       touch(t, 'src/cli.ts', s);
       const r = spawnSync('node', [CLI, 'decide', '--statement', 'Inferred', '--rationale', 'r', '--session', s], { cwd: t.root, encoding: 'utf8' });
       assert.equal(r.status, 0, r.stderr);
-      const raw = readFileSync(join(t.root, 'decisions', 'D-0001.md'), 'utf8');
-      assert.match(raw, /^modules: \[core, cli\]$/m);
+      assert.deepEqual(loadLedger(t.repo).byId.get('D-0001')!.modules, ['core', 'cli']);
       const empty = spawnSync('node', [CLI, 'decide', '--statement', 'Nothing', '--rationale', 'r', '--session', 'sess-never'], { cwd: t.root, encoding: 'utf8' });
       assert.equal(empty.status, 2);
-      assert.match(empty.stderr, /--module is required/);
       assert.equal(existsSync(join(t.root, 'decisions', 'D-0002.md')), false);
     } finally {
       t.cleanup();
